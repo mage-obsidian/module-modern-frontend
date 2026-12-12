@@ -44,6 +44,33 @@ class ConfigProviderTest extends TestCase
         $this->assertFalse($this->optimisticProvider('0')->isOptimisticUiEnabled());
     }
 
+    public function testHmrRunsInDeveloperModeWhenEnabled(): void
+    {
+        $this->assertTrue($this->hmrProvider(State::MODE_DEVELOPER)->isHmrEnabled());
+    }
+
+    public function testHmrRunsInDefaultModeWhenEnabled(): void
+    {
+        $this->assertTrue($this->hmrProvider(State::MODE_DEFAULT)->isHmrEnabled());
+    }
+
+    public function testHmrIsForcedOffInProductionMode(): void
+    {
+        $this->assertFalse($this->hmrProvider(State::MODE_PRODUCTION)->isHmrEnabled());
+    }
+
+    private function hmrProvider(string $mode): ConfigProvider
+    {
+        $scopeConfig = $this->createStub(ScopeConfigInterface::class);
+        $scopeConfig->method('getValue')->willReturnMap([
+            [ConfigProvider::HMR_ENABLED, ScopeInterface::SCOPE_STORE, null, '1'],
+        ]);
+        $state = $this->createStub(State::class);
+        $state->method('getMode')->willReturn($mode);
+
+        return new ConfigProvider($scopeConfig, $state);
+    }
+
     private function optimisticProvider(?string $storedValue): ConfigProvider
     {
         $scopeConfig = $this->createMock(ScopeConfigInterface::class);

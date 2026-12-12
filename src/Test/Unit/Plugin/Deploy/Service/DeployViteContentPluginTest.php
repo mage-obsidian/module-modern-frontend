@@ -21,6 +21,7 @@ use MageObsidian\ModernFrontend\Model\Deploy\ViteBuildRunner;
 use MageObsidian\ModernFrontend\Plugin\Deploy\Service\DeployViteContentPlugin;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use MageObsidian\ModernFrontend\Model\Deploy\ConsoleOutputProvider;
 use Symfony\Component\Console\Output\BufferedOutput;
 
 class DeployViteContentPluginTest extends TestCase
@@ -146,6 +147,35 @@ class DeployViteContentPluginTest extends TestCase
         $this->assertFalse(DeployViteContentPlugin::isBuildSkipped(false));
     }
 
+    public function testPrefersExplicitOutputArgumentOverProvider(): void
+    {
+        $directOutput = new BufferedOutput();
+        $provider = $this->createMock(ConsoleOutputProvider::class);
+        $provider->expects($this->never())->method('get');
+        $directoryList = $this->createStub(DirectoryList::class);
+        $directoryList->method('getRoot')->willReturn('/code');
+
+        $plugin = new DeployViteContentPlugin(
+            $this->configManager,
+            new DeployTargets($this->createStub(LocaleResolver::class), $this->createStub(PackageFactory::class)),
+            $this->runner,
+            $this->preflight,
+            $directoryList,
+            $directOutput,
+            $provider
+        );
+
+        $plugin->beforeDeploy($this->createStub(DeployStaticContent::class), [
+            DeployStaticOptions::NO_JAVASCRIPT => false,
+            DeployStaticOptions::AREA => ['all'],
+            DeployStaticOptions::EXCLUDE_AREA => ['none'],
+            DeployStaticOptions::THEME => ['all'],
+            DeployStaticOptions::EXCLUDE_THEME => ['Acme/base', 'Acme/shop'],
+        ]);
+
+        $this->assertStringContainsString('nothing to build', $directOutput->fetch());
+    }
+
     private function deploy(array $overrides): void
     {
         $options = $overrides + [
@@ -164,9 +194,18 @@ class DeployViteContentPluginTest extends TestCase
             $this->runner,
             $this->preflight,
             $directoryList,
-            $this->output
+            null,
+            $this->outputProvider()
         );
 
         $plugin->beforeDeploy($this->createStub(DeployStaticContent::class), $options);
+    }
+
+    private function outputProvider(): ConsoleOutputProvider
+    {
+        $provider = $this->createStub(ConsoleOutputProvider::class);
+        $provider->method('get')->willReturn($this->output);
+
+        return $provider;
     }
 }

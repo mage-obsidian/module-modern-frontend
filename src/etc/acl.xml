@@ -17,6 +17,10 @@
                                       title="MageObsidian Frontend"
                                       translate="title"
                                       sortOrder="100"/>
+                            <resource id="MageObsidian_ModernFrontend::hmr"
+                                      title="MageObsidian Hot Module Replacement"
+                                      translate="title"
+                                      sortOrder="110"/>
                         </resource>
                     </resource>
                 </resource>

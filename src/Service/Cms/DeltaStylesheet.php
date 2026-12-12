@@ -15,6 +15,7 @@ use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\Filesystem\DirectoryList;
 use Magento\Framework\App\State;
 use Magento\Framework\Filesystem;
+use Magento\Framework\Filesystem\Directory\WriteInterface;
 use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Framework\View\Asset\Repository;
 use Magento\Framework\View\Design\Theme\ThemeProviderInterface;
@@ -205,8 +206,8 @@ class DeltaStylesheet
         ];
 
         $media = $this->filesystem->getDirectoryWrite(DirectoryList::MEDIA);
-        $media->writeFile($this->relativePath($themeKey), $css);
-        $media->writeFile($this->statePath($themeKey), (string)json_encode($result));
+        self::writeAtomically($media, $this->relativePath($themeKey), $css);
+        self::writeAtomically($media, $this->statePath($themeKey), (string)json_encode($result));
 
         // Untagged on purpose. This entry describes a file we just wrote; letting
         // a CMS cache flush clear it would leave the storefront believing there
@@ -214,6 +215,20 @@ class DeltaStylesheet
         $this->cache->save((string)json_encode($result), self::CACHE_KEY . '_' . $themeKey);
 
         return $result;
+    }
+
+    private static function writeAtomically(WriteInterface $media, string $path, string $contents): void
+    {
+        $temporary = sprintf('%s.%s.tmp', $path, bin2hex(random_bytes(8)));
+        try {
+            $media->writeFile($temporary, $contents);
+            $media->renameFile($temporary, $path);
+        } catch (Throwable $e) {
+            if ($media->isExist($temporary)) {
+                $media->delete($temporary);
+            }
+            throw $e;
+        }
     }
 
     /**

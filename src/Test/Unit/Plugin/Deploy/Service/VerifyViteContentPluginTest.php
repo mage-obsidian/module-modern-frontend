@@ -17,6 +17,7 @@ use MageObsidian\ModernFrontend\Model\Deploy\ViteOutputTarget;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteOutputVerifier;
 use MageObsidian\ModernFrontend\Plugin\Deploy\Service\VerifyViteContentPlugin;
 use PHPUnit\Framework\TestCase;
+use MageObsidian\ModernFrontend\Model\Deploy\ConsoleOutputProvider;
 use Symfony\Component\Console\Output\BufferedOutput;
 
 class VerifyViteContentPluginTest extends TestCase
@@ -246,6 +247,27 @@ class VerifyViteContentPluginTest extends TestCase
         $this->assertSame(['outdated', 'publish', 'tampered'], $calls);
     }
 
+    public function testPrefersExplicitOutputArgumentOverProvider(): void
+    {
+        $directOutput = new BufferedOutput();
+        $provider = $this->createMock(ConsoleOutputProvider::class);
+        $provider->expects($this->never())->method('get');
+        $verifier = $this->createStub(ViteOutputVerifier::class);
+        $verifier->method('findUnbuilt')->willReturn(['MageObsidian/default']);
+        $verifier->method('findOutdated')->willReturn([]);
+
+        $plugin = new VerifyViteContentPlugin(
+            $verifier,
+            $this->createStub(ViteOutputPublisher::class),
+            $directOutput,
+            $provider
+        );
+
+        $plugin->afterDeploy($this->subject(), null, $this->options());
+
+        $this->assertStringContainsString('MageObsidian/default', $directOutput->fetch());
+    }
+
     private function pluginWithUnbuilt(array $unbuilt, array $outdated, array $failed = []): VerifyViteContentPlugin
     {
         $verifier = $this->createStub(ViteOutputVerifier::class);
@@ -306,7 +328,8 @@ class VerifyViteContentPluginTest extends TestCase
         return new VerifyViteContentPlugin(
             $verifier,
             $publisher ?? $this->createStub(ViteOutputPublisher::class),
-            $this->output
+            null,
+            $this->outputProvider()
         );
     }
 
@@ -326,5 +349,13 @@ class VerifyViteContentPluginTest extends TestCase
             DeployStaticOptions::EXCLUDE_AREA => [],
             DeployStaticOptions::LANGUAGE => ['all'],
         ];
+    }
+
+    private function outputProvider(): ConsoleOutputProvider
+    {
+        $provider = $this->createStub(ConsoleOutputProvider::class);
+        $provider->method('get')->willReturn($this->output);
+
+        return $provider;
     }
 }

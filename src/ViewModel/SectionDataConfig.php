@@ -38,25 +38,48 @@ class SectionDataConfig implements ArgumentInterface
     /** Sections invalidated by lifetime; mirrors Magento_Customer's di.xml default. */
     private const EXPIRABLE_SECTIONS = ['cart'];
 
+    private const COOKIE_LIFETIME_CONFIG_PATH = 'web/cookie/cookie_lifetime';
+
     /**
      * @param ScopeConfigInterface $scopeConfig
      */
     public function __construct(
-        private readonly ScopeConfigInterface $scopeConfig
+        private readonly ScopeConfigInterface $scopeConfig,
+        private readonly array $sessionSections = []
     ) {
     }
 
     /**
      * The runtime config the page publishes to the JS section store.
      *
-     * @return array{lifetime: int, expirable: string[]}
+     * @return array{lifetime: int, expirable: string[], sessionLifetime: int, sessionOnly: string[]}
      */
     public function getConfig(): array
     {
         return [
             'lifetime' => $this->lifetimeSeconds(),
             'expirable' => self::EXPIRABLE_SECTIONS,
+            'sessionLifetime' => $this->sessionLifetimeSeconds(),
+            'sessionOnly' => $this->sessionOnlySections(),
         ];
+    }
+
+    private function sessionLifetimeSeconds(): int
+    {
+        return max(0, (int)$this->scopeConfig->getValue(
+            self::COOKIE_LIFETIME_CONFIG_PATH,
+            ScopeInterface::SCOPE_STORE
+        ));
+    }
+
+    private function sessionOnlySections(): array
+    {
+        $names = array_filter(
+            $this->sessionSections,
+            static fn($name): bool => is_string($name) && $name !== ''
+        );
+
+        return array_values(array_unique($names));
     }
 
     /**

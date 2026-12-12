@@ -77,4 +77,16 @@ class ViteBuildRunnerTest extends TestCase
         $this->assertNull(ViteBuildRunner::resolveTimeout('0'));
         $this->assertNull(ViteBuildRunner::resolveTimeout('-5'));
     }
+
+    public function testConstructorKeepsOptionalOutputParameterForThirdPartyDi(): void
+    {
+        $parameters = (new \ReflectionClass(ViteBuildRunner::class))->getConstructor()->getParameters();
+
+        $this->assertSame('output', $parameters[2]->getName());
+        $this->assertTrue($parameters[2]->isOptional());
+        $this->assertNull($parameters[2]->getDefaultValue());
+        $this->assertSame('outputProvider', $parameters[3]->getName());
+        $this->assertTrue($parameters[3]->isOptional());
+        $this->assertNull($parameters[3]->getDefaultValue());
+    }
 }

@@ -21,6 +21,8 @@ use MageObsidian\ModernFrontend\Service\Csp\PaymentPages;
 use MageObsidian\ModernFrontend\Service\EagerIslandRegistry;
 use MageObsidian\ModernFrontend\Service\IslandManifest;
 use MageObsidian\ModernFrontend\Service\Vue\PropsEncoder;
+use MageObsidian\ModernFrontend\Service\Vue\WhitespaceCondenser;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
 
 class ViteResolver implements ArgumentInterface
@@ -40,6 +42,14 @@ class ViteResolver implements ArgumentInterface
     public const string ICON_SET_OUTLINE = 'outline';
 
     public const string ICON_SET_SOLID = 'solid';
+
+    private const array ICON_VARIANTS = [
+        '16' => [self::ICON_SET_SOLID],
+        '20' => [self::ICON_SET_SOLID],
+        '24' => [self::ICON_SET_OUTLINE, self::ICON_SET_SOLID],
+    ];
+
+    private const string ICON_NAME_PATTERN = '/^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.svg)?$/';
 
     private const string ICON_ASSET_PREFIX = 'MageObsidian_ModernFrontend::assets/@heroicons/';
 
@@ -64,7 +74,8 @@ class ViteResolver implements ArgumentInterface
         private readonly LocaleResolver $localeResolver,
         private readonly EagerIslandRegistry $eagerIslandRegistry,
         private readonly IslandManifest $islandManifest,
-        private readonly PaymentPages $paymentPages
+        private readonly PaymentPages $paymentPages,
+        private readonly LoggerInterface $logger
     ) {
     }
 
@@ -282,25 +293,12 @@ class ViteResolver implements ArgumentInterface
         // the bootstrap block too — e.g. body-end drawers/toasts.
         $preload = $eager ? $this->renderEagerPreload($relativePath . '.js') : '';
 
-        $serverHtml = $this->condenseWhitespace($serverHtml);
+        $serverHtml = WhitespaceCondenser::condense($serverHtml);
         $hydrateAttr = $hydrate && $serverHtml !== '' ? ' data-hydrate' : '';
 
         return $preload . <<<HTML
             <div data-mage-island data-component="$componentAttr" data-props="$propsAttr" data-strategy="$strategy"$hydrateAttr>$serverHtml</div>
             HTML;
-    }
-
-    /**
-     * Strip the whitespace between tags that a template's indentation adds, which
-     * Vue's `whitespace: 'condense'` does not expect and would fail to hydrate.
-     *
-     * @param string $html
-     *
-     * @return string
-     */
-    private function condenseWhitespace(string $html): string
-    {
-        return preg_replace('/>\s+</', '><', trim($html)) ?? trim($html);
     }
 
     /**
@@ -399,7 +397,13 @@ class ViteResolver implements ArgumentInterface
         string $size = '24',
         string $class = '',
     ): string {
-        if (!pathinfo($iconName, PATHINFO_EXTENSION)) {
+        $problem = $this->iconProblem($iconName, $iconSet, $size);
+        if ($problem !== null) {
+            $this->logger->warning('MageObsidian: hero icon not rendered: ' . $problem);
+
+            return '';
+        }
+        if (!str_ends_with($iconName, '.svg')) {
             $iconName .= '.svg';
         }
         $url = $this->getIconBaseUrl() . "{$size}/{$iconSet}/{$iconName}";
@@ -422,6 +426,21 @@ class ViteResolver implements ArgumentInterface
             $classAttr,
             $url
         );
+    }
+
+    private function iconProblem(string $iconName, string $iconSet, string $size): ?string
+    {
+        if (!isset(self::ICON_VARIANTS[$size])) {
+            return sprintf('unsupported size "%s".', $size);
+        }
+        if (!in_array($iconSet, self::ICON_VARIANTS[$size], true)) {
+            return sprintf('the "%s" set has no %s px icons.', $iconSet, $size);
+        }
+        if (preg_match(self::ICON_NAME_PATTERN, $iconName) !== 1) {
+            return sprintf('invalid icon name "%s".', $iconName);
+        }
+
+        return null;
     }
 
     /**

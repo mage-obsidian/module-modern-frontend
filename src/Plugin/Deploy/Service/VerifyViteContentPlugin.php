@@ -13,6 +13,7 @@ use Magento\Deploy\Console\DeployStaticOptions;
 use Magento\Deploy\Service\DeployStaticContent;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Phrase;
+use MageObsidian\ModernFrontend\Model\Deploy\ConsoleOutputProvider;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteOutputPublisher;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteOutputTarget;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteOutputVerifier;
@@ -44,11 +45,15 @@ class VerifyViteContentPlugin
 
     public const string STRICT_ENV_VAR = 'MAGE_OBSIDIAN_STRICT_DEPLOY';
 
+    private readonly ConsoleOutputProvider $outputProvider;
+
     public function __construct(
         private readonly ViteOutputVerifier $verifier,
         private readonly ViteOutputPublisher $publisher,
-        private readonly OutputInterface $output
+        private readonly ?OutputInterface $output = null,
+        ?ConsoleOutputProvider $outputProvider = null
     ) {
+        $this->outputProvider = $outputProvider ?? new ConsoleOutputProvider();
     }
 
     /**
@@ -110,7 +115,7 @@ class VerifyViteContentPlugin
         }
 
         if ($republished > 0) {
-            $this->output->writeln(__(
+            $this->resolveOutput()->writeln(__(
                 '<info>Mage Obsidian published %1 Vite file(s) the static content deploy left out of date.</info>',
                 $republished
             )->render());
@@ -140,11 +145,17 @@ class VerifyViteContentPlugin
      */
     private function warn(string $message): void
     {
-        $output = $this->output instanceof ConsoleOutputInterface
-            ? $this->output->getErrorOutput()
-            : $this->output;
+        $output = $this->resolveOutput();
+        if ($output instanceof ConsoleOutputInterface) {
+            $output = $output->getErrorOutput();
+        }
 
         $output->writeln('<comment>' . $message . '</comment>');
+    }
+
+    private function resolveOutput(): OutputInterface
+    {
+        return $this->output ?? $this->outputProvider->get();
     }
 
     /**

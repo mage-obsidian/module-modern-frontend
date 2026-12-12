@@ -35,6 +35,8 @@
         "magento/module-cms": ">=104.0.6",
         "magento/module-directory": ">=100.4.6",
         "magento/module-widget": ">=101.2.6",
+        "magento/module-csp": ">=100.4.6",
+        "magento/module-customer": ">=103.0.7",
         "symfony/process": "^6.4 || ^7.0",
         "justinrainbow/json-schema": "^5.2 || ^6.0"
     },

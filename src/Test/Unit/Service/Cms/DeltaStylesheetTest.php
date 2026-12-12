@@ -51,9 +51,15 @@ class DeltaStylesheetTest extends TestCase
     /** @var array<string, string> */
     private array $written = [];
 
+    private array $temporary = [];
+
+    private array $renames = [];
+
     protected function setUp(): void
     {
         $this->written = [];
+        $this->temporary = [];
+        $this->renames = [];
         $this->exporter = $this->createStub(ContentExporter::class);
         $this->baseline = $this->createStub(CmsBaseline::class);
         $this->tailwind = $this->createStub(TailwindCli::class);
@@ -64,9 +70,18 @@ class DeltaStylesheetTest extends TestCase
         $this->mediaWrite = $this->createStub(WriteInterface::class);
         $this->mediaWrite->method('writeFile')->willReturnCallback(
             function (string $path, string $contents): int {
-                $this->written[$path] = $contents;
+                $this->temporary[$path] = $contents;
 
                 return strlen($contents);
+            }
+        );
+        $this->mediaWrite->method('renameFile')->willReturnCallback(
+            function (string $from, string $to): bool {
+                $this->renames[] = [$from, $to];
+                $this->written[$to] = $this->temporary[$from];
+                unset($this->temporary[$from]);
+
+                return true;
             }
         );
         $this->mediaRead = $this->createStub(ReadInterface::class);
@@ -142,6 +157,26 @@ class DeltaStylesheetTest extends TestCase
         $this->assertSame(1, $result['themes']);
         $this->assertFalse($result['skipped']);
         $this->assertStringContainsString('.bg-red-500', $this->written[$this->cssPath()]);
+    }
+
+    public function testPublishesTheStylesheetAndItsStateThroughUniqueTemporaryFiles(): void
+    {
+        $this->exporter->method('collectCandidates')->willReturn(['bg-red-500']);
+        $this->baseline->method('read')->willReturn([]);
+        $this->tailwind->method('compile')->willReturn('.bg-red-500{color:red}');
+
+        $this->service()->regenerate();
+
+        $this->assertSame([], $this->temporary);
+        $this->assertSame(
+            [$this->cssPath(), 'mage-obsidian/cms/Vendor_theme/on-the-fly.json'],
+            array_column($this->renames, 1)
+        );
+        $sources = array_column($this->renames, 0);
+        $this->assertCount(2, array_unique($sources));
+        foreach ($this->renames as [$from, $to]) {
+            $this->assertMatchesRegularExpression('/^' . preg_quote($to, '/') . '\.[0-9a-f]{16}\.tmp$/', $from);
+        }
     }
 
     public function testABuildThatCoversEverythingLeavesAnEmptyFileAndNeverCompiles(): void

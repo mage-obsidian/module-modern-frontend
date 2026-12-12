@@ -7,27 +7,31 @@
  */
 declare(strict_types=1);
 
-namespace MageObsidian\ModernFrontend\Model\Csp;
+namespace MageObsidian\ModernFrontend\Plugin\Csp;
 
 use Magento\Csp\Model\BlockCache;
-use Magento\Csp\Model\Collector\DynamicCollector;
 use Magento\Framework\App\CacheInterface;
 use Magento\Framework\Serialize\SerializerInterface;
+use MageObsidian\ModernFrontend\Model\Csp\BlockPolicyFrames;
+use MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector;
 
-class ScopedBlockCache extends BlockCache
+class ScopeBlockCachePolicies
 {
     public function __construct(
         private readonly CacheInterface $cache,
-        DynamicCollector $dynamicCollector,
         private readonly SerializerInterface $serializer,
-        private readonly BlockPolicyFrames $frames
+        private readonly BlockPolicyFrames $frames,
+        private readonly ObsidianThemeDetector $themeDetector
     ) {
-        parent::__construct($cache, $dynamicCollector, $serializer);
     }
 
-    public function load($identifier)
+    public function aroundLoad(BlockCache $subject, callable $proceed, $identifier)
     {
-        $loaded = parent::load($identifier);
+        $loaded = $proceed($identifier);
+        if (!$this->themeDetector->isActive()) {
+            return $loaded;
+        }
+
         if ($loaded === false) {
             $this->frames->open((string)$identifier);
         } else {
@@ -37,10 +41,16 @@ class ScopedBlockCache extends BlockCache
         return $loaded;
     }
 
-    public function save($data, $identifier, $tags = [], $lifeTime = null)
-    {
+    public function aroundSave(
+        BlockCache $subject,
+        callable $proceed,
+        $data,
+        $identifier,
+        $tags = [],
+        $lifeTime = null
+    ) {
         if (!$this->frames->isOpen((string)$identifier)) {
-            return parent::save($data, $identifier, $tags, $lifeTime);
+            return $proceed($data, $identifier, $tags, $lifeTime);
         }
 
         $policies = $this->frames->close((string)$identifier);

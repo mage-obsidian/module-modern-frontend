@@ -14,6 +14,7 @@ use Magento\Deploy\Service\DeployStaticContent;
 use Magento\Framework\App\Filesystem\DirectoryList;
 use Magento\Framework\Exception\LocalizedException;
 use MageObsidian\ModernFrontend\Api\ConfigManagerInterface;
+use MageObsidian\ModernFrontend\Model\Deploy\ConsoleOutputProvider;
 use MageObsidian\ModernFrontend\Model\Deploy\DeployTargets;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteBuildPreflight;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteBuildRunner;
@@ -34,14 +35,18 @@ class DeployViteContentPlugin
     public const string SKIP_BUILD_ENV_VAR = 'MAGE_OBSIDIAN_SKIP_VITE_BUILD';
     private const string OUTPUT_DIR = '/web/generated';
 
+    private readonly ConsoleOutputProvider $outputProvider;
+
     public function __construct(
         private readonly ConfigManagerInterface $configManager,
         private readonly DeployTargets $deployTargets,
         private readonly ViteBuildRunner $runner,
         private readonly ViteBuildPreflight $preflight,
         private readonly DirectoryList $directoryList,
-        private readonly OutputInterface $output
+        private readonly ?OutputInterface $output = null,
+        ?ConsoleOutputProvider $outputProvider = null
     ) {
+        $this->outputProvider = $outputProvider ?? new ConsoleOutputProvider();
     }
 
     /**
@@ -61,7 +66,7 @@ class DeployViteContentPlugin
         $contractThemes = $this->configManager->generate()['themes'] ?? [];
 
         if (self::isBuildSkipped(getenv(self::SKIP_BUILD_ENV_VAR))) {
-            $this->output->writeln(sprintf(
+            $this->resolveOutput()->writeln(sprintf(
                 '<comment>%s is set: the Vite build is skipped. The frontend contract was regenerated.</comment>',
                 self::SKIP_BUILD_ENV_VAR
             ));
@@ -73,7 +78,7 @@ class DeployViteContentPlugin
             fn (string $theme): bool => $this->deployTargets->includesTheme($theme, $options)
         ));
         if ($themes === []) {
-            $this->output->writeln(
+            $this->resolveOutput()->writeln(
                 '<comment>No MageObsidian theme is included in this deploy: nothing to build.</comment>'
             );
             return [$options];
@@ -84,7 +89,7 @@ class DeployViteContentPlugin
             array_map(fn (string $theme): string => $contractThemes[$theme]['src'] . self::OUTPUT_DIR, $themes)
         );
 
-        $this->output->writeln('<info>Starting Mage Obsidian Vite build generation...</info>');
+        $this->resolveOutput()->writeln('<info>Starting Mage Obsidian Vite build generation...</info>');
         if (count($themes) === count($contractThemes)) {
             $this->runner->build();
         } else {
@@ -92,7 +97,7 @@ class DeployViteContentPlugin
                 $this->runner->build($theme);
             }
         }
-        $this->output->writeln('<info>Mage Obsidian Vite build generation finished.</info>');
+        $this->resolveOutput()->writeln('<info>Mage Obsidian Vite build generation finished.</info>');
 
         return [$options];
     }
@@ -100,6 +105,11 @@ class DeployViteContentPlugin
     public static function isBuildSkipped(string|false $raw): bool
     {
         return $raw !== false && filter_var($raw, FILTER_VALIDATE_BOOLEAN);
+    }
+
+    private function resolveOutput(): OutputInterface
+    {
+        return $this->output ?? $this->outputProvider->get();
     }
 
     /**

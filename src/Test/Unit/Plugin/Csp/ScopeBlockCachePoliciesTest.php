@@ -7,20 +7,22 @@
  */
 declare(strict_types=1);
 
-namespace MageObsidian\ModernFrontend\Test\Unit\Model\Csp;
+namespace MageObsidian\ModernFrontend\Test\Unit\Plugin\Csp;
 
 use Magento\Csp\Api\Data\PolicyInterface;
+use Magento\Csp\Model\BlockCache;
 use Magento\Csp\Model\Collector\DynamicCollector;
 use Magento\Csp\Model\Collector\FetchPolicyMerger;
 use Magento\Csp\Model\Policy\FetchPolicy;
 use Magento\Framework\App\CacheInterface;
 use Magento\Framework\Serialize\Serializer\Serialize;
 use MageObsidian\ModernFrontend\Model\Csp\BlockPolicyFrames;
-use MageObsidian\ModernFrontend\Model\Csp\ScopedBlockCache;
 use MageObsidian\ModernFrontend\Plugin\Csp\RecordBlockPolicies;
+use MageObsidian\ModernFrontend\Plugin\Csp\ScopeBlockCachePolicies;
+use MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector;
 use PHPUnit\Framework\TestCase;
 
-class ScopedBlockCacheTest extends TestCase
+class ScopeBlockCachePoliciesTest extends TestCase
 {
     private array $storage = [];
 
@@ -108,9 +110,29 @@ class ScopedBlockCacheTest extends TestCase
         $this->assertSame(['page-wide'], $this->storedHashes('direct'));
     }
 
-    private function request(): array
+    public function testANonObsidianThemeKeepsThePlatformBehaviour(): void
+    {
+        [$cache, $collector] = $this->request(obsidian: false);
+        $collector->add($this->styleHash('page-wide'));
+
+        $this->render($cache, $collector, 'block', 'own');
+
+        $this->assertEqualsCanonicalizing(['page-wide', 'own'], $this->storedHashes('block'));
+    }
+
+    public function testANonObsidianThemeOpensNoFrameForTheBlock(): void
     {
         $frames = new BlockPolicyFrames();
+        [$cache] = $this->request(obsidian: false, frames: $frames);
+
+        $cache->load('block');
+
+        $this->assertFalse($frames->hasOpen());
+    }
+
+    private function request(bool $obsidian = true, ?BlockPolicyFrames $frames = null): array
+    {
+        $frames ??= new BlockPolicyFrames();
         $plugin = new RecordBlockPolicies($frames);
         $recording = new class (new DynamicCollector(new FetchPolicyMerger()), $plugin) extends DynamicCollector {
             public function __construct(
@@ -139,10 +161,33 @@ class ScopedBlockCacheTest extends TestCase
             return true;
         });
 
-        return [new ScopedBlockCache($backend, $recording, new Serialize(), $frames), $recording];
+        $detector = $this->createStub(ObsidianThemeDetector::class);
+        $detector->method('isActive')->willReturn($obsidian);
+        $scope = new ScopeBlockCachePolicies($backend, new Serialize(), $frames, $detector);
+        $blockCache = new BlockCache($backend, $recording, new Serialize());
+
+        $cache = new class ($blockCache, $scope) {
+            public function __construct(
+                private readonly BlockCache $subject,
+                private readonly ScopeBlockCachePolicies $plugin
+            ) {
+            }
+
+            public function load(string $identifier): string|false
+            {
+                return $this->plugin->aroundLoad($this->subject, $this->subject->load(...), $identifier);
+            }
+
+            public function save(string $data, string $identifier): bool
+            {
+                return $this->plugin->aroundSave($this->subject, $this->subject->save(...), $data, $identifier);
+            }
+        };
+
+        return [$cache, $recording];
     }
 
-    private function render(ScopedBlockCache $cache, DynamicCollector $collector, string $id, string $hash): void
+    private function render(object $cache, DynamicCollector $collector, string $id, string $hash): void
     {
         if ($cache->load($id) !== false) {
             return;

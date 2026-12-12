@@ -31,17 +31,33 @@ use Psr\Log\LoggerInterface;
 class ConfigManagerTest extends TestCase
 {
     private const ROOT = '/tmp/mage-obsidian-cfgtest';
-    private const JSON_TMP = self::ROOT . '/app/etc/mage_obsidian_frontend_modules.json.tmp';
+    private const JSON_FILE = self::ROOT . '/app/etc/mage_obsidian_frontend_modules.json';
+    private const PHP_FILE = self::ROOT . '/app/etc/mage_obsidian_frontend_modules.php';
 
     private string $schemaJson;
     /** @var array<string, string> path => written content */
     private array $writes = [];
+
+    private array $renamed = [];
+
+    private array $touched = [];
+
+    private array $formatted = [];
+
+    private array $renameSources = [];
+
+    private int $mtime = 0;
 
     protected function setUp(): void
     {
         $schemaPath = __DIR__ . '/../../../etc/mage_obsidian_frontend_contract.schema.json';
         $this->schemaJson = (string)file_get_contents($schemaPath);
         $this->writes = [];
+        $this->renamed = [];
+        $this->touched = [];
+        $this->formatted = [];
+        $this->renameSources = [];
+        $this->mtime = 0;
     }
 
     public function testGenerateProducesSchemaValidContract(): void
@@ -56,7 +72,7 @@ class ConfigManagerTest extends TestCase
         // No throw means the generated payload validated against the real schema.
         $manager->generate();
 
-        $json = json_decode($this->writes[self::JSON_TMP], true);
+        $json = json_decode($this->renamed[self::JSON_FILE], true);
         $this->assertSame('1.2.0', $json['schema_version']);
         $this->assertSame('developer', $json['mode']);
         $this->assertSame(['src' => '/src/Vendor/Mod'], $json['modules']['Vendor_Mod']);
@@ -77,8 +93,8 @@ class ConfigManagerTest extends TestCase
 
         // Empty section must be {} (object), not [] (array), or the schema and
         // the JS object access break.
-        $this->assertStringContainsString('"themes": {}', $this->writes[self::JSON_TMP]);
-        $this->assertStringNotContainsString('"themes": []', $this->writes[self::JSON_TMP]);
+        $this->assertStringContainsString('"themes": {}', $this->renamed[self::JSON_FILE]);
+        $this->assertStringNotContainsString('"themes": []', $this->renamed[self::JSON_FILE]);
     }
 
     public function testIsModuleAndThemeEnabledReflectGeneratedContract(): void
@@ -122,7 +138,7 @@ class ConfigManagerTest extends TestCase
         // validated against the real schema.
         $manager->generate();
 
-        $json = json_decode($this->writes[self::JSON_TMP], true);
+        $json = json_decode($this->renamed[self::JSON_FILE], true);
         $this->assertSame(['src' => '/src/Vendor/Plain'], $json['modules']['Vendor_Plain']);
         $this->assertSame(
             ['src' => '/src/Vendor/Universal', 'universal' => true],
@@ -217,7 +233,7 @@ class ConfigManagerTest extends TestCase
 
         $manager->generate();
 
-        $json = json_decode($this->writes[self::JSON_TMP], true);
+        $json = json_decode($this->renamed[self::JSON_FILE], true);
         $this->assertSame('vendor/vendor/in', $json['modules']['Vendor_In']['src']);
         $this->assertSame('/elsewhere/out', $json['modules']['Vendor_Out']['src']);
         $this->assertSame('app/design/frontend/Vendor/theme', $json['themes']['Vendor/theme']['src']);
@@ -281,6 +297,78 @@ class ConfigManagerTest extends TestCase
         $manager->get();
     }
 
+    public function testGenerateWritesEachFileThroughAUniqueTemporaryFile(): void
+    {
+        $this->buildManager(modules: [], themes: [], allModules: [], mode: 'default')->generate();
+        $firstRun = $this->renameSources;
+        $this->buildManager(modules: [], themes: [], allModules: [], mode: 'default')->generate();
+
+        foreach ([self::PHP_FILE, self::JSON_FILE] as $target) {
+            $this->assertMatchesRegularExpression(
+                '/^' . preg_quote($target, '/') . '\.[0-9a-f]{16}\.tmp$/',
+                $this->renameSources[$target]
+            );
+            $this->assertNotSame($firstRun[$target], $this->renameSources[$target]);
+        }
+    }
+
+    public function testGenerateStampsThePhpContractWithItsModificationTime(): void
+    {
+        $this->buildManager(modules: [], themes: [], allModules: [], mode: 'default')->generate();
+
+        $writtenAt = $this->formatted[0]['written_at'];
+        $this->assertIsInt($writtenAt);
+        $this->assertSame([$this->renameSources[self::PHP_FILE] => $writtenAt], $this->touched);
+    }
+
+    public function testGetLeavesOpcacheAloneWhileTheCompiledContractMatchesTheFile(): void
+    {
+        $this->writeContract(1700000000);
+        $this->mtime = 1700000000;
+        $refresher = $this->createMock(ContractFileRefresher::class);
+        $refresher->expects($this->never())->method('refresh');
+
+        $contract = $this->buildManager(
+            modules: [],
+            themes: [],
+            allModules: [],
+            mode: 'default',
+            existing: true,
+            refresher: $refresher
+        )->get();
+
+        $this->assertArrayNotHasKey('written_at', $contract);
+    }
+
+    public function testGetRefreshesTheContractWhenTheFileIsNewerThanItsCompiledCopy(): void
+    {
+        $this->writeContract(1700000000);
+        $this->mtime = 1700000060;
+        $refresher = $this->createMock(ContractFileRefresher::class);
+        $refresher->expects($this->once())->method('refresh')->with(self::PHP_FILE);
+
+        $this->buildManager(
+            modules: [],
+            themes: [],
+            allModules: [],
+            mode: 'default',
+            existing: true,
+            refresher: $refresher
+        )->get();
+    }
+
+    private function writeContract(int $writtenAt): void
+    {
+        if (!is_dir(dirname(self::PHP_FILE))) {
+            mkdir(dirname(self::PHP_FILE), 0777, true);
+        }
+        file_put_contents(
+            self::PHP_FILE,
+            "<?php return ['schema_version' => '1.2.0', 'modules' => [], 'themes' => [], 'written_at' => $writtenAt];"
+        );
+        file_put_contents(self::JSON_FILE, '{}');
+    }
+
     public function testDetectDriftFindsNothingRightAfterGenerating(): void
     {
         $manager = $this->buildManager(
@@ -341,14 +429,26 @@ class ConfigManagerTest extends TestCase
             $this->writes[$path] = $data;
             return strlen($data);
         });
-        $driver->method('rename')->willReturn(true);
+        $driver->method('rename')->willReturnCallback(function (string $from, string $to): bool {
+            $this->renamed[$to] = $this->writes[$from];
+            $this->renameSources[$to] = $from;
+            return true;
+        });
+        $driver->method('touch')->willReturnCallback(function (string $path, ?int $time): bool {
+            $this->touched[$path] = $time;
+            return true;
+        });
+        $driver->method('stat')->willReturnCallback(fn(string $path): array => ['mtime' => $this->mtime]);
         $driver->method('isExists')->willReturn($existing);
         $driver->method('fileGetContents')->willReturnCallback(
             fn(string $path): string => str_contains($path, 'schema') ? $this->schemaJson : ''
         );
 
         $formatter = $this->createStub(FormatterInterface::class);
-        $formatter->method('format')->willReturn('<?php return [];');
+        $formatter->method('format')->willReturnCallback(function (array $data): string {
+            $this->formatted[] = $data;
+            return '<?php return [];';
+        });
 
         $state = $this->createStub(State::class);
         $state->method('getMode')->willReturn($mode);

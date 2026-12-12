@@ -72,17 +72,31 @@
         return;
     }
 
+    var now = Math.floor(new Date().getTime() / 1000);
     var version = cookie(config.versionCookie);
-    if (version !== "" && version !== (stored(config.versionKey) || "")) {
+    var synced = stored(config.versionKey) || "";
+    if (version !== "" && version !== synced) {
         return;
     }
-    if (config.sessionCookie && cookie(config.sessionCookie) === "") {
+    if (config.versionCookie && version === "" && synced !== "") {
         return;
+    }
+    if (config.sessionCookie) {
+        var marker = cookie(config.sessionCookie);
+        if (marker === "" || (config.sessionKey && marker !== (stored(config.sessionKey) || ""))) {
+            return;
+        }
+    }
+    var sessionLifetime = Number(config.sessionLifetime);
+    if (config.expiresKey && isFinite(sessionLifetime) && sessionLifetime > 0) {
+        var deadline = Number(stored(config.expiresKey) || "");
+        if (!isFinite(deadline) || deadline <= now) {
+            return;
+        }
     }
 
     var lifetime = Number(config.lifetime);
     var expirable = config.expirable instanceof Array ? config.expirable : [];
-    var now = Math.floor(new Date().getTime() / 1000);
 
     function section(name) {
         var value = sections[name];

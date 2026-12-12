@@ -28,12 +28,9 @@ class CsvDictionary
     public function parse(string $contents): array
     {
         $dictionary = [];
-        foreach (preg_split('/\r\n|\r|\n/', $contents) ?: [] as $line) {
-            if ($line === '') {
-                continue;
-            }
-            $row = str_getcsv($line, ',', '"', '\\');
-            if (!isset($row[0]) || $row[0] === '' || $row[0] === null) {
+        foreach ($this->records($contents) as $record) {
+            $row = str_getcsv($record, ',', '"', '');
+            if (!isset($row[0]) || $row[0] === '') {
                 continue;
             }
             $phrase = $row[0];
@@ -41,6 +38,13 @@ class CsvDictionary
         }
 
         return $dictionary;
+    }
+
+    private function records(string $contents): array
+    {
+        preg_match_all('/(?:"[^"]*"|[^"\r\n])+/', $contents, $matches);
+
+        return $matches[0];
     }
 
     /**
@@ -72,7 +76,7 @@ class CsvDictionary
      */
     public function render(array $dictionary): string
     {
-        ksort($dictionary);
+        ksort($dictionary, SORT_STRING);
         $lines = [];
         foreach ($dictionary as $phrase => $translation) {
             $lines[] = $this->quote((string)$phrase) . ',' . $this->quote((string)$translation);

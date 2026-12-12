@@ -1,0 +1,18 @@
+{
+    "compilerOptions": {
+        "target": "ES2023",
+        "lib": ["ES2023", "DOM", "DOM.Iterable"],
+        "module": "ESNext",
+        "moduleResolution": "Bundler",
+        "noEmit": true,
+        "allowImportingTsExtensions": true,
+        "strict": true,
+        "skipLibCheck": true,
+        "forceConsistentCasingInFileNames": true,
+        "paths": {
+            "mage-obsidian/runtime/*": ["../js-package-utils/src/runtime/*"],
+            "MageObsidian_ModernFrontend::js/*": ["./src/view/frontend/web/js/*"]
+        }
+    },
+    "include": ["src/view/frontend/web/**/*.ts"]
+}

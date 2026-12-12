@@ -30,14 +30,20 @@ import {
     buildSectionLoadUrl,
     readCookie,
     needsHydration,
-    sessionInvalidated,
     expiredSectionNames,
     takeSectionPrefetch,
     readScopedSections,
     sectionScope,
     writeScopedSections,
+    sectionSessionEnded,
+    clearSectionStorage,
+    stampSectionSession,
+    extendSectionSession,
+    createSessionMarker,
     type SectionData,
     type SectionMap,
+    type SectionStorage,
+    type TransientSections,
 } from 'mage-obsidian/runtime/sectionStoreCore.ts';
 import { siteConfig, writeCookie } from 'mage-obsidian/runtime/cookies.ts';
 import { ensureSharedPinia } from 'MageObsidian_ModernFrontend::js/store';
@@ -68,6 +74,8 @@ export interface SectionStoreConfig {
     lifetimeSeconds?: number;
     /** Sections eligible for time-based expiry (the rest never age out). */
     expirableSections?: string[];
+    sessionLifetimeSeconds?: number;
+    sessionSections?: string[];
 }
 
 // Minimal shape of the global jQuery used only for Magento's document events;
@@ -88,12 +96,60 @@ export function createSectionStore(config: SectionStoreConfig) {
         lifetimeSeconds = 0,
         expirableSections = [],
         sessionCookie = '',
+        sessionLifetimeSeconds = 0,
+        sessionSections = [],
     } = config;
 
     // Activate the shared Pinia before any component calls the store.
     ensureSharedPinia();
 
-    const storageKeys = { sections: storageKey, version: versionKey, website: `${storageKey}-website` };
+    const storageKeys = {
+        sections: storageKey,
+        version: versionKey,
+        website: `${storageKey}-website`,
+        session: `${storageKey}-session`,
+        expires: `${storageKey}-expires`,
+    };
+    const discarded: SectionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    let sessionRenewed = false;
+
+    function documentCookies(): string {
+        return typeof document !== 'undefined' ? document.cookie : '';
+    }
+
+    function nowSeconds(): number {
+        return Math.floor(Date.now() / 1000);
+    }
+
+    function tabStorage(): SectionStorage {
+        try {
+            return typeof sessionStorage !== 'undefined' ? sessionStorage : discarded;
+        } catch {
+            return discarded;
+        }
+    }
+
+    function tabSections(): TransientSections | null {
+        return sessionSections.length === 0 ? null : { storage: tabStorage(), names: sessionSections };
+    }
+
+    function sessionEnded(): boolean {
+        return sectionSessionEnded(localStorage, storageKeys, {
+            cookies: documentCookies(),
+            sessionCookie,
+            versionCookie,
+            lifetimeSeconds: sessionLifetimeSeconds,
+            nowSeconds: nowSeconds(),
+        });
+    }
+
+    function renewSession(): void {
+        clearSectionStorage(localStorage, storageKeys, tabSections());
+        stampSectionSession(localStorage, storageKeys, createSessionMarker());
+        extendSectionSession(localStorage, storageKeys, sessionLifetimeSeconds, nowSeconds());
+        armSessionCookie();
+        sessionRenewed = true;
+    }
 
     function currentScope(): string | null {
         return sectionScope(siteConfig());
@@ -103,7 +159,15 @@ export function createSectionStore(config: SectionStoreConfig) {
         if (typeof localStorage === 'undefined') {
             return {};
         }
-        return readScopedSections(localStorage, storageKeys, currentScope());
+        try {
+            if (sessionEnded()) {
+                renewSession();
+                return {};
+            }
+            return readScopedSections(localStorage, storageKeys, currentScope(), tabSections());
+        } catch {
+            return {};
+        }
     }
 
     /** The current version the producer advertises via cookie. */
@@ -114,11 +178,15 @@ export function createSectionStore(config: SectionStoreConfig) {
     // Session-scoped; Magento deletes it on login/logout, and its absence next
     // load is what triggers invalidation.
     function armSessionCookie(): void {
-        if (!sessionCookie || typeof document === 'undefined') {
+        if (!sessionCookie || typeof document === 'undefined' || typeof localStorage === 'undefined') {
+            return;
+        }
+        const marker = localStorage.getItem(storageKeys.session) ?? '';
+        if (marker === '') {
             return;
         }
         const https = typeof location !== 'undefined' && location.protocol === 'https:';
-        writeCookie(sessionCookie, '1', { secure: siteConfig() ? undefined : https, domain: '' });
+        writeCookie(sessionCookie, marker, { secure: siteConfig() ? undefined : https, domain: '' });
     }
 
     function readSyncedVersion(): string {
@@ -139,7 +207,8 @@ export function createSectionStore(config: SectionStoreConfig) {
             return;
         }
         try {
-            writeScopedSections(localStorage, storageKeys, sections, currentScope(), syncedVersion);
+            writeScopedSections(localStorage, storageKeys, sections, currentScope(), syncedVersion, tabSections());
+            extendSectionSession(localStorage, storageKeys, sessionLifetimeSeconds, nowSeconds());
         } catch {
             // Storage may be full or unavailable (private mode); the in-memory
             // snapshot still works for this page.
@@ -232,7 +301,7 @@ export function createSectionStore(config: SectionStoreConfig) {
          * on their contents (rather than just displaying them) has to know.
          */
         function isStale(): boolean {
-            return needsHydration(sections.value, readSyncedVersion(), cookieVersion());
+            return needsHydration(sections.value, readSyncedVersion(), cookieVersion(), sessionSections);
         }
 
         /**
@@ -244,12 +313,8 @@ export function createSectionStore(config: SectionStoreConfig) {
          * outlived its quote after the PHP session expired.
          */
         function hydrate(): void {
-            // Session flipped (marker deleted on login/logout): drop the stale
-            // snapshot and reload fresh — the version cookie misses this.
-            if (sessionInvalidated(typeof document !== 'undefined' ? document.cookie : '', sessionCookie)) {
-                sections.value = {};
-                writeStorage({}, '');
-                armSessionCookie();
+            if (sessionRenewed) {
+                sessionRenewed = false;
                 // Armed again once the response has landed: a section load that
                 // opens a fresh PHP session answers with a deletion of this very
                 // marker, so arming only beforehand leaves it gone. The next page

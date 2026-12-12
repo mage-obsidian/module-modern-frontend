@@ -22,7 +22,7 @@ class PackageFilePluginTest extends TestCase
         return new PackageFilePlugin($configManager);
     }
 
-    private function file(string $module, string $theme, string $sourcePath, string $area = 'frontend'): PackageFile
+    private function file(?string $module, string $theme, string $sourcePath, string $area = 'frontend'): PackageFile
     {
         $file = $this->createMock(PackageFile::class);
         $file->method('getModule')->willReturn($module);
@@ -239,6 +239,25 @@ class PackageFilePluginTest extends TestCase
      * Same rule on the theme branch: an enabled theme's own Sass/Less sources
      * belong to Vite, not to the native pipeline.
      */
+    public function testFiltersAThemeFileThatBelongsToNoModule(): void
+    {
+        $configManager = $this->createStub(ConfigManagerInterface::class);
+        $configManager->method('isModuleEnabled')->willReturn(false);
+        $configManager->method('isThemeEnabled')->willReturn(true);
+        $file = $this->file(null, 'MageObsidian/theme-base', '/abs/theme-base/web/css/styles.css');
+        $proceed = function () {
+            $this->fail('proceed() must not be called for an excluded file');
+        };
+
+        $result = $this->plugin($configManager)->aroundSetPackage(
+            $file,
+            $proceed,
+            $this->package('MageObsidian/theme-base')
+        );
+
+        $this->assertNull($result);
+    }
+
     public function testExcludesEnabledThemeOwnPreprocessorSource(): void
     {
         $configManager = $this->createMock(ConfigManagerInterface::class);

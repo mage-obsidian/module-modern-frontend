@@ -36,11 +36,15 @@ class ViteBuildRunner
      */
     private const string PACKAGE_MANAGER = 'pnpm';
 
+    private readonly ConsoleOutputProvider $outputProvider;
+
     public function __construct(
         private readonly DirectoryList $directoryList,
         private readonly ExecutableFinder $executableFinder,
-        private readonly OutputInterface $output
+        private readonly ?OutputInterface $output = null,
+        ?ConsoleOutputProvider $outputProvider = null
     ) {
+        $this->outputProvider = $outputProvider ?? new ConsoleOutputProvider();
     }
 
     /**
@@ -61,12 +65,13 @@ class ViteBuildRunner
             $workingDirectory
         );
         $process->setTimeout(self::resolveTimeout(getenv(self::BUILD_TIMEOUT_ENV_VAR)));
-        $process->run(function ($type, $buffer): void {
-            if ($type === Process::ERR && $this->output instanceof ConsoleOutputInterface) {
-                $this->output->getErrorOutput()->write($buffer);
+        $output = $this->output ?? $this->outputProvider->get();
+        $process->run(static function ($type, $buffer) use ($output): void {
+            if ($type === Process::ERR && $output instanceof ConsoleOutputInterface) {
+                $output->getErrorOutput()->write($buffer);
                 return;
             }
-            $this->output->write($buffer);
+            $output->write($buffer);
         });
 
         if (!$process->isSuccessful()) {

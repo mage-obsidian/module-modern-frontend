@@ -5,6 +5,7 @@
  * SPDX-FileCopyrightText: 2024 Jeanmarcos Juarez
  * SPDX-License-Identifier: MIT
  */
+declare(strict_types=1);
 
 namespace MageObsidian\ModernFrontend\Service;
 
@@ -34,6 +35,7 @@ class ConfigManager implements ConfigManagerInterface
     public const string PHP_EXTENSION = '.php';
     private const string MODULE_NAME = 'MageObsidian_ModernFrontend';
     private const string SCHEMA_FILE = 'mage_obsidian_frontend_contract.schema.json';
+    private const string WRITTEN_AT = 'written_at';
     /**
      * @var array
      */
@@ -122,7 +124,10 @@ class ConfigManager implements ConfigManagerInterface
         ];
 
         $root = $this->directoryList->getPath(DirectoryList::ROOT);
-        $phpContents = $this->formatter->format(ContractPaths::relativize($baseConfig, $root));
+        $writtenAt = time();
+        $phpContents = $this->formatter->format(
+            [...ContractPaths::relativize($baseConfig, $root), self::WRITTEN_AT => $writtenAt]
+        );
 
         // An empty section is array_map([]) === [], which json_encode serializes
         // as a JSON array, not an object — failing the schema and the JS object
@@ -138,8 +143,8 @@ class ConfigManager implements ConfigManagerInterface
         }
 
         $this->assertValidContract($jsonForFile);
-        $this->writeFile($this->getConfigFilePath()['php'], $phpContents);
-        $this->writeFile($this->getConfigFilePath()['json'], json_encode($jsonForFile, JSON_PRETTY_PRINT));
+        $this->writeFile($this->getConfigFilePath()['php'], $phpContents, $writtenAt);
+        $this->writeFile($this->getConfigFilePath()['json'], (string)json_encode($jsonForFile, JSON_PRETTY_PRINT));
         $this->configData = $jsonConfig;
         return $this->configData;
     }
@@ -164,7 +169,7 @@ class ConfigManager implements ConfigManagerInterface
 
         // Round-trip through JSON so associative arrays become the stdClass
         // objects the validator expects for "type: object".
-        $payload = json_decode(json_encode($configData));
+        $payload = json_decode((string)json_encode($configData));
 
         $validator = new JsonSchemaValidator();
         $validator->validate($payload, $schema);
@@ -297,12 +302,24 @@ class ConfigManager implements ConfigManagerInterface
         } elseif ($missingFile) {
             return $this->generate();
         }
-        $this->contractFileRefresher->refresh($this->getConfigFilePath()['php']);
-        $this->configData = ContractPaths::absolutize(
-            require $this->getConfigFilePath()['php'],
-            $this->directoryList->getPath(DirectoryList::ROOT)
-        );
+        $contractFile = $this->getConfigFilePath()['php'];
+        $contract = require $contractFile;
+        if ($this->isStaleCompilation($contractFile, $contract)) {
+            $this->contractFileRefresher->refresh($contractFile);
+            $contract = require $contractFile;
+        }
+        unset($contract[self::WRITTEN_AT]);
+        $this->configData = ContractPaths::absolutize($contract, $this->directoryList->getPath(DirectoryList::ROOT));
         return $this->configData;
+    }
+
+    private function isStaleCompilation(string $contractFile, array $contract): bool
+    {
+        if (!isset($contract[self::WRITTEN_AT])) {
+            return true;
+        }
+
+        return (int)$contract[self::WRITTEN_AT] !== (int)($this->filesystemDriver->stat($contractFile)['mtime'] ?? 0);
     }
 
     public function getConfigFilePath(): array
@@ -333,11 +350,14 @@ class ConfigManager implements ConfigManagerInterface
      * @return void
      * @throws FileSystemException
      */
-    private function writeFile(string $filePath, string $data): void
+    private function writeFile(string $filePath, string $data, ?int $modificationTime = null): void
     {
-        $tmpPath = $filePath . '.tmp';
+        $tmpPath = sprintf('%s.%s.tmp', $filePath, bin2hex(random_bytes(8)));
         try {
             $this->filesystemDriver->filePutContents($tmpPath, $data);
+            if ($modificationTime !== null) {
+                $this->filesystemDriver->touch($tmpPath, $modificationTime);
+            }
             $this->filesystemDriver->rename($tmpPath, $filePath);
         } catch (FileSystemException $e) {
             $this->logger->error(

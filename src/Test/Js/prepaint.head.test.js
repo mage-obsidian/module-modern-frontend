@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
     needsHydration,
-    sessionInvalidated,
+    sectionSessionEnded,
     isSectionStale,
 } from "mage-obsidian/runtime/sectionStoreCore.ts";
 
@@ -20,6 +20,10 @@ const STORAGE_KEY = "mage-cache-storage";
 const VERSION_KEY = "mage-cache-storage-section-version";
 const VERSION_COOKIE = "private_content_version";
 const SESSION_COOKIE = "mage-cache-sessid";
+const SESSION_KEY = "mage-cache-storage-session";
+const EXPIRES_KEY = "mage-cache-storage-expires";
+const SESSION_LIFETIME = 3600;
+const inAMinute = () => String(Math.floor(Date.now() / 1000) + 60);
 
 const CART_COUNTER = {
     section: "cart",
@@ -44,6 +48,9 @@ const config = (over = {}) => ({
     versionKey: VERSION_KEY,
     versionCookie: VERSION_COOKIE,
     sessionCookie: SESSION_COOKIE,
+    sessionKey: SESSION_KEY,
+    expiresKey: EXPIRES_KEY,
+    sessionLifetime: SESSION_LIFETIME,
     lifetime: 0,
     expirable: [],
     counters: [CART_COUNTER],
@@ -53,7 +60,16 @@ const config = (over = {}) => ({
 
 const PREPAINT_BLOCK = 'script[type="application/json"][data-mage-obsidian-config="prepaint"]';
 
-function run({ sections, syncedVersion = "v1", cookie = `${VERSION_COOKIE}=v1; ${SESSION_COOKIE}=abc`, constructable = false, block, ...over }) {
+function run({
+    sections,
+    syncedVersion = "v1",
+    cookie = `${VERSION_COOKIE}=v1; ${SESSION_COOKIE}=abc`,
+    marker = "abc",
+    expires = inAMinute(),
+    constructable = false,
+    block,
+    ...over
+}) {
     const attributes = {};
     const properties = {};
     const css = [];
@@ -62,6 +78,8 @@ function run({ sections, syncedVersion = "v1", cookie = `${VERSION_COOKIE}=v1; $
     const storage = {
         [STORAGE_KEY]: sections === undefined ? undefined : JSON.stringify(sections),
         [VERSION_KEY]: syncedVersion,
+        [SESSION_KEY]: marker,
+        [EXPIRES_KEY]: expires,
     };
 
     const document = {
@@ -185,32 +203,58 @@ describe("pre-paint runtime", () => {
 });
 
 describe("pre-paint freshness, against the section store's own rules", () => {
+    const SECTIONS = { cart: { summary_count: 2 } };
     const cases = [
-        { name: "everything in sync", sections: { cart: { summary_count: 2 } }, synced: "v1", current: "v1", session: "abc" },
-        { name: "the version cookie moved", sections: { cart: { summary_count: 2 } }, synced: "v1", current: "v2", session: "abc" },
+        { name: "everything in sync", sections: SECTIONS, synced: "v1", current: "v1", session: "abc" },
+        { name: "the version cookie moved", sections: SECTIONS, synced: "v1", current: "v2", session: "abc" },
         { name: "nothing cached yet", sections: {}, synced: "", current: "v1", session: "abc" },
-        { name: "the session marker is gone", sections: { cart: { summary_count: 2 } }, synced: "v1", current: "v1", session: "" },
-        { name: "no version cookie at all", sections: { cart: { summary_count: 2 } }, synced: "v1", current: "", session: "abc" },
+        { name: "the session marker is gone", sections: SECTIONS, synced: "v1", current: "v1", session: "" },
+        { name: "the session marker changed", sections: SECTIONS, synced: "v1", current: "v1", session: "xyz" },
+        { name: "the version cookie disappeared", sections: SECTIONS, synced: "v1", current: "", session: "abc" },
+        { name: "no version was ever synced", sections: SECTIONS, synced: "", current: "", session: "abc" },
+        { name: "the session lifetime ran out", sections: SECTIONS, synced: "v1", current: "v1", session: "abc", expires: "1" },
+        { name: "no session deadline was recorded", sections: SECTIONS, synced: "v1", current: "v1", session: "abc", expires: null },
+        { name: "the marker was never recorded", sections: SECTIONS, synced: "v1", current: "v1", session: "abc", marker: null },
     ];
 
     for (const item of cases) {
-        it(`agrees with needsHydration/sessionInvalidated when ${item.name}`, () => {
+        it(`agrees with needsHydration/sectionSessionEnded when ${item.name}`, () => {
             const cookie = [
                 item.current ? `${VERSION_COOKIE}=${item.current}` : "",
                 item.session ? `${SESSION_COOKIE}=${item.session}` : "",
             ]
                 .filter(Boolean)
                 .join("; ");
+            const marker = "marker" in item ? item.marker : "abc";
+            const expires = "expires" in item ? item.expires : inAMinute();
+            const stored = { [VERSION_KEY]: item.synced, [SESSION_KEY]: marker, [EXPIRES_KEY]: expires };
+            const storage = { getItem: (key) => stored[key] ?? null, setItem: () => {}, removeItem: () => {} };
 
             const trustedByStore =
                 !needsHydration(item.sections, item.synced, item.current) &&
-                !sessionInvalidated(cookie, SESSION_COOKIE);
+                !sectionSessionEnded(
+                    storage,
+                    { sections: STORAGE_KEY, version: VERSION_KEY, website: "", session: SESSION_KEY, expires: EXPIRES_KEY },
+                    {
+                        cookies: cookie,
+                        sessionCookie: SESSION_COOKIE,
+                        versionCookie: VERSION_COOKIE,
+                        lifetimeSeconds: SESSION_LIFETIME,
+                        nowSeconds: Math.floor(Date.now() / 1000),
+                    },
+                );
 
-            expect(run({ sections: item.sections, syncedVersion: item.synced, cookie }).published).toBe(
-                trustedByStore,
-            );
+            expect(
+                run({ sections: item.sections, syncedVersion: item.synced, cookie, marker, expires }).published,
+            ).toBe(trustedByStore);
         });
     }
+
+    it("keeps painting when the session cookie lasts until the browser closes", () => {
+        const { published } = run({ sections: SECTIONS, expires: null, sessionLifetime: 0 });
+
+        expect(published).toBe(true);
+    });
 
     it("agrees with isSectionStale on a section that aged out", () => {
         const lifetime = 3600;

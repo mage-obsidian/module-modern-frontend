@@ -5,6 +5,7 @@
  * SPDX-FileCopyrightText: 2024 Jeanmarcos Juarez
  * SPDX-License-Identifier: MIT
  */
+declare(strict_types=1);
 
 namespace MageObsidian\ModernFrontend\Framework\Module;
 
@@ -18,10 +19,7 @@ use Magento\Framework\View\DesignInterface;
 
 class Manager extends MagentoManager
 {
-    /**
-     * @var bool|null
-     */
-    private ?bool $isEnabled = null;
+    private array $themeEnabled = [];
 
     /**
      * Manager constructor.
@@ -33,9 +31,6 @@ class Manager extends MagentoManager
      * @param array $outputConfigPaths
      *
      * @return void
-     *
-     * @throws FileSystemException
-     * @throws LocalizedException
      */
     public function __construct(
         Output\ConfigInterface $outputConfig,
@@ -45,24 +40,6 @@ class Manager extends MagentoManager
         array $outputConfigPaths = []
     ) {
         parent::__construct($outputConfig, $moduleList, $outputConfigPaths);
-        $this->load();
-    }
-
-    /**
-     * Load the configuration of the current theme.
-     *
-     * @return void
-     *
-     * @throws FileSystemException
-     * @throws LocalizedException
-     */
-    private function load(): void
-    {
-        $themeCode = $this->design->getDesignTheme()
-                                  ->getCode();
-        if (!empty($themeCode)) {
-            $this->isEnabled = $this->configManager->isThemeEnabled($themeCode);
-        }
     }
 
     /**
@@ -71,13 +48,14 @@ class Manager extends MagentoManager
      * @throws LocalizedException
      * @throws FileSystemException
      */
-    private function isThemeEnabled(): ?bool
+    private function isThemeEnabled(): bool
     {
-        if ($this->isEnabled !== null) {
-            return $this->isEnabled;
+        $themeCode = (string)$this->design->getDesignTheme()->getCode();
+        if ($themeCode === '') {
+            return false;
         }
-        $this->load();
-        return $this->isEnabled;
+
+        return $this->themeEnabled[$themeCode] ??= $this->configManager->isThemeEnabled($themeCode);
     }
 
     /**

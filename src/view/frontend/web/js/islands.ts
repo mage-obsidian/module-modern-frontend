@@ -132,10 +132,12 @@ async function start(): Promise<void> {
         return;
     }
 
-    const [{ createApp, createSSRApp }, { default: obsidianI18n }] = await Promise.all([
-        import('vue'),
-        import('MageObsidian_ModernFrontend::js/i18n'),
-    ]);
+    const [{ createApp, createSSRApp }, { default: obsidianI18n }, { default: safeHtml }] =
+        await Promise.all([
+            import('vue'),
+            import('MageObsidian_ModernFrontend::js/i18n'),
+            import('MageObsidian_ModernFrontend::js/safe-html'),
+        ]);
 
     hydrateAll(markers, {
         resolveComponent: (name: string) => islandComponents[name],
@@ -151,6 +153,7 @@ async function start(): Promise<void> {
         // is a full Vue app, so widen the param to call `use` for plugin wiring.
         configureApp: (app: App) => {
             app.use(obsidianI18n);
+            app.use(safeHtml);
             // A store module (imported by this island's component above) publishes
             // the shared Pinia here. Installing it gives stores a proper injection
             // context; islands whose components use no store leave it undefined and

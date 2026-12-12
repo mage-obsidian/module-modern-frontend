@@ -21,6 +21,10 @@ class PrePaintConfig implements ArgumentInterface
 
     private const SESSION_COOKIE = 'mage-cache-sessid';
 
+    private const SESSION_KEY = 'mage-cache-storage-session';
+
+    private const EXPIRES_KEY = 'mage-cache-storage-expires';
+
     private const KIND_SIZE = 'size';
 
     public function __construct(
@@ -40,6 +44,9 @@ class PrePaintConfig implements ArgumentInterface
             'versionKey' => self::VERSION_KEY,
             'versionCookie' => self::VERSION_COOKIE,
             'sessionCookie' => self::SESSION_COOKIE,
+            'sessionKey' => self::SESSION_KEY,
+            'expiresKey' => self::EXPIRES_KEY,
+            'sessionLifetime' => $sections['sessionLifetime'],
             'lifetime' => $sections['lifetime'],
             'expirable' => $sections['expirable'],
             'counters' => $this->buildCounters(),

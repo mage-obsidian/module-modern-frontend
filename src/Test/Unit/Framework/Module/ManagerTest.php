@@ -72,6 +72,42 @@ class ManagerTest extends TestCase
         $this->assertFalse($manager->isOutputEnabled(self::MODULE));
     }
 
+    public function testBuildingTheManagerDoesNotResolveTheTheme(): void
+    {
+        $design = $this->createMock(DesignInterface::class);
+        $design->expects($this->never())->method('getDesignTheme');
+        $configManager = $this->createMock(ConfigManagerInterface::class);
+        $configManager->expects($this->never())->method('isThemeEnabled');
+
+        new Manager(
+            $this->createStub(OutputConfigInterface::class),
+            $this->createStub(ModuleListInterface::class),
+            $design,
+            $configManager
+        );
+    }
+
+    public function testFollowsTheThemeOfAnEmulatedStore(): void
+    {
+        $configManager = $this->createStub(ConfigManagerInterface::class);
+        $configManager->method('isThemeEnabled')->willReturnCallback(
+            static fn(string $theme): bool => $theme === self::THEME
+        );
+        $configManager->method('isModuleEnabled')->willReturn(true);
+        $themeCode = self::THEME;
+        $theme = $this->createStub(ThemeInterface::class);
+        $theme->method('getCode')->willReturnCallback(static function () use (&$themeCode): string {
+            return $themeCode;
+        });
+        $manager = $this->buildManager($configManager, theme: $theme);
+
+        $this->assertTrue($manager->isOutputEnabled(self::MODULE));
+        $themeCode = 'Magento/luma';
+        $this->assertFalse($manager->isOutputEnabled(self::MODULE));
+        $themeCode = self::THEME;
+        $this->assertTrue($manager->isOutputEnabled(self::MODULE));
+    }
+
     private function makeManager(
         bool $themeEnabled,
         bool $moduleInContract = false,
@@ -85,8 +121,11 @@ class ManagerTest extends TestCase
         return $this->buildManager($configManager);
     }
 
-    private function buildManager(ConfigManagerInterface $configManager, bool $nativeHas = true): Manager
-    {
+    private function buildManager(
+        ConfigManagerInterface $configManager,
+        bool $nativeHas = true,
+        ?ThemeInterface $theme = null
+    ): Manager {
         $outputConfig = $this->createMock(OutputConfigInterface::class);
         // isEnabled() here means "output disabled via config"; false keeps the
         // native result equal to moduleList->has().
@@ -95,8 +134,10 @@ class ManagerTest extends TestCase
         $moduleList = $this->createMock(ModuleListInterface::class);
         $moduleList->method('has')->willReturn($nativeHas);
 
-        $theme = $this->createMock(ThemeInterface::class);
-        $theme->method('getCode')->willReturn(self::THEME);
+        if ($theme === null) {
+            $theme = $this->createMock(ThemeInterface::class);
+            $theme->method('getCode')->willReturn(self::THEME);
+        }
         $design = $this->createMock(DesignInterface::class);
         $design->method('getDesignTheme')->willReturn($theme);
 

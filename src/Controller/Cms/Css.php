@@ -54,7 +54,7 @@ class Css implements HttpGetActionInterface
             true
         );
 
-        if ($this->request->getHeader('If-None-Match') === $etag) {
+        if (self::matchesAny((string)$this->request->getHeader('If-None-Match'), $etag)) {
             $this->response->setHttpResponseCode(304);
 
             return $this->response;
@@ -63,6 +63,18 @@ class Css implements HttpGetActionInterface
         $this->response->setBody($this->read());
 
         return $this->response;
+    }
+
+    private static function matchesAny(string $ifNoneMatch, string $etag): bool
+    {
+        foreach (explode(',', $ifNoneMatch) as $candidate) {
+            $candidate = trim($candidate);
+            if ($candidate === '*' || preg_replace('#^W/#', '', $candidate) === $etag) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function read(): string

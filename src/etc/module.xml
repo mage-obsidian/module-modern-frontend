@@ -14,6 +14,8 @@
             <module name="Magento_Widget"/>
             <module name="Magento_Catalog"/>
             <module name="Magento_Directory"/>
+            <module name="Magento_Csp"/>
+            <module name="Magento_Customer"/>
         </sequence>
     </module>
 </config>

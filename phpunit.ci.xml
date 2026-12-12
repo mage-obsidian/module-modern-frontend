@@ -33,6 +33,7 @@
             <exclude>src/Test/Unit/Block/IslandsRuntimeTest.php</exclude>
             <exclude>src/Test/Unit/Block/SectionDataRuntimeTest.php</exclude>
             <exclude>src/Test/Unit/ViewModel/SectionDataConfigTest.php</exclude>
+            <exclude>src/Test/Unit/ViewModel/PrePaintConfigTest.php</exclude>
             <exclude>src/Test/Unit/Plugin/Deploy/Package/PackageFilePluginTest.php</exclude>
             <exclude>src/Test/Unit/Plugin/View/Asset/MinifyHtmlThemePluginTest.php</exclude>
             <exclude>src/Test/Unit/Plugin/View/Result/AsyncCssThemePluginTest.php</exclude>
@@ -62,7 +63,10 @@
             <exclude>src/Test/Unit/Model/Deploy/ViteBuildPreflightTest.php</exclude>
             <exclude>src/Test/Unit/Plugin/Deploy/Service/DeployViteContentPluginTest.php</exclude>
             <exclude>src/Test/Unit/Service/Cms/CmsBaselineTest.php</exclude>
-            <exclude>src/Test/Unit/Model/Csp/ScopedBlockCacheTest.php</exclude>
+            <exclude>src/Test/Unit/Plugin/Csp/ScopeBlockCachePoliciesTest.php</exclude>
+            <exclude>src/Test/Unit/Controller/Cms/CssTest.php</exclude>
+            <exclude>src/Test/Unit/Model/Deploy/ConsoleOutputProviderTest.php</exclude>
+            <exclude>src/Test/Unit/Plugin/Deploy/Model/ModePluginTest.php</exclude>
         </testsuite>
     </testsuites>
 </phpunit>

@@ -5,6 +5,7 @@
  * SPDX-FileCopyrightText: 2024 Jeanmarcos Juarez
  * SPDX-License-Identifier: MIT
  */
+declare(strict_types=1);
 
 namespace MageObsidian\ModernFrontend\Plugin\Deploy\Package;
 
@@ -146,7 +147,7 @@ readonly class PackageFilePlugin
                 $patterns[] = $quotedPath . self::EXCLUDED_NODE_MODULES;
             }
         } else {
-            $quotedModule = preg_quote($module, '#');
+            $quotedModule = preg_quote((string)$module, '#');
             $patterns[] = $quotedModule . '/web/' . self::EXCLUDED_MODULE_CONFIG;
             $patterns[] = $quotedModule . '/web/' . self::EXCLUDED_CSS;
             $patterns[] = $quotedModule . '/web/' . self::EXCLUDED_PREPROCESSOR_SOURCES;

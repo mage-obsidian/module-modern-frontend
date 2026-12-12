@@ -45,6 +45,8 @@ export const useCustomerData = createSectionStore({
     sessionCookie: 'mage-cache-sessid',
     lifetimeSeconds: runtime.lifetimeSeconds,
     expirableSections: runtime.expirableSections,
+    sessionLifetimeSeconds: runtime.sessionLifetimeSeconds,
+    sessionSections: runtime.sessionSections,
 });
 
 export default useCustomerData;
