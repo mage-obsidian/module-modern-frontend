@@ -447,6 +447,80 @@ class ViteOutputVerifierTest extends TestCase
         $verifier->assertValidPrebuilt();
     }
 
+    public function testVerifyManifestsAcceptsKeysAndEdgesRootedAboveTheViteRoot(): void
+    {
+        $verifier = $this->verifier(
+            built: [
+                '.vite/manifest.json',
+                'assets/entry.js',
+                'assets/module.js',
+                'assets/vendor.js',
+                'assets/vendor-lazy.js',
+            ],
+            published: [],
+            manifest: [
+                '../app/code/Acme/Mod/entry.ts' => [
+                    'file' => 'assets/entry.js',
+                    'imports' => ['../app/code/Acme/Mod/module.ts'],
+                    'dynamicImports' => ['../vendor/acme/lib/lazy.ts'],
+                ],
+                '../app/code/Acme/Mod/module.ts' => [
+                    'file' => 'assets/module.js',
+                    'imports' => ['../vendor/acme/lib/shared.ts'],
+                ],
+                '../vendor/acme/lib/shared.ts' => [
+                    'file' => 'assets/vendor.js',
+                ],
+                '../vendor/acme/lib/lazy.ts' => [
+                    'file' => 'assets/vendor-lazy.js',
+                ],
+            ]
+        );
+
+        $this->assertSame([], $verifier->verifyManifests());
+        $verifier->assertValidPrebuilt();
+    }
+
+    public function testVerifyManifestsStillRejectsAnUnknownParentReferenceInImports(): void
+    {
+        $verifier = $this->verifier(
+            built: ['.vite/manifest.json', 'assets/entry.js'],
+            published: [],
+            manifest: [
+                '../app/code/Acme/Mod/entry.ts' => [
+                    'file' => 'assets/entry.js',
+                    'imports' => ['../../etc/passwd'],
+                    'dynamicImports' => ['../secret.js'],
+                ],
+            ]
+        );
+
+        $this->assertSame(
+            [self::THEME => ['../../etc/passwd', '../secret.js']],
+            $verifier->verifyManifests()
+        );
+    }
+
+    public function testVerifyManifestsStillRejectsParentSegmentsInFileCssAndAssets(): void
+    {
+        $verifier = $this->verifier(
+            built: ['.vite/manifest.json', 'assets/entry.js'],
+            published: [],
+            manifest: [
+                '../app/code/Acme/Mod/entry.ts' => [
+                    'file' => '../../etc/passwd',
+                    'css' => ['../secret.css'],
+                    'assets' => ['../../secret.woff2'],
+                ],
+            ]
+        );
+
+        $this->assertSame(
+            [self::THEME => ['../../etc/passwd', '../secret.css', '../../secret.woff2']],
+            $verifier->verifyManifests()
+        );
+    }
+
     public function testVerifyManifestsRejectsPathTraversalAndSymlinksEscapingGeneratedDir(): void
     {
         $base = dirname(__DIR__, 7) . '/.claude-tmp';

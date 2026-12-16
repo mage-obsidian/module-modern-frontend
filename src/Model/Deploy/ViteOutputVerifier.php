@@ -312,10 +312,6 @@ class ViteOutputVerifier
                         $missing[sprintf('%s (invalid %s entry)', $keyString, $edgeField)] = true;
                         continue;
                     }
-                    if (!self::isSafeRelativePath($ref)) {
-                        $missing[$ref] = true;
-                        continue;
-                    }
                     if (array_key_exists($ref, $manifest)) {
                         if (!isset($visited[$ref])) {
                             $queue[] = $ref;
