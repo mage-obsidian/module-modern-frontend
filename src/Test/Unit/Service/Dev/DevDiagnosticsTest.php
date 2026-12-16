@@ -585,4 +585,128 @@ class DevDiagnosticsTest extends TestCase
             $this->diagnostics->hasError([$this->diagnostics->evaluateWithdrawIncompletableMethods('0')])
         );
     }
+
+    public function testNoHeaderModeConfiguredIsAHealthyCheck(): void
+    {
+        $result = $this->diagnostics->evaluateHeaderMode(['default' => null, 'main' => '2']);
+
+        $this->assertSame('ok', $result->status);
+        $this->assertSame('Header mode', $result->name);
+    }
+
+    public function testNativeHeaderInEveryStoreViewIsHealthy(): void
+    {
+        $result = $this->diagnostics->evaluateHeaderMode(['default' => 'native', 'main' => 'native']);
+
+        $this->assertSame('ok', $result->status);
+        $this->assertStringContainsString('native HTML header', $result->message);
+    }
+
+    public function testTheIslandsHeaderWarnsAndSuggestsTheNativeOne(): void
+    {
+        $result = $this->diagnostics->evaluateHeaderMode(['default' => 'native', 'main' => 'islands', 'outlet' => 'islands']);
+
+        $this->assertSame('warn', $result->status);
+        $this->assertStringContainsString('main, outlet', $result->message);
+        $this->assertStringNotContainsString('default', $result->message);
+        $this->assertStringContainsString('mage_obsidian/storefront/header_mode native', $result->hint);
+        $this->assertStringContainsString('cache:clean', $result->hint);
+    }
+
+    public function testInertHeaderComponentsAreMatchedByModuleFolder(): void
+    {
+        $present = ['components/navigation/PrimaryNav.vue', 'components/elements/Drawer.vue', 'components/account/AccountMenu.vue'];
+
+        $this->assertSame(
+            ['components/navigation/PrimaryNav.vue'],
+            $this->diagnostics->inertHeaderComponents('MageObsidian_Storefront', $present)
+        );
+        $this->assertSame(
+            ['components/account/AccountMenu.vue'],
+            $this->diagnostics->inertHeaderComponents('MageObsidian_Customer', $present)
+        );
+        $this->assertSame([], $this->diagnostics->inertHeaderComponents('Vendor_Other', $present));
+    }
+
+    public function testTheIslandsMiniCartIsInertUnderTheNativeHeaderButItsPanelIsNot(): void
+    {
+        $this->assertSame(
+            ['components/cart/MiniCart.vue'],
+            $this->diagnostics->inertHeaderComponents('MageObsidian_Checkout', [
+                'components/cart/MiniCart.vue',
+                'components/cart/MiniCartPanel.vue',
+            ])
+        );
+    }
+
+    public function testComponentsStillMountedByTheNativeHeaderAreNotFlagged(): void
+    {
+        $this->assertSame(
+            [],
+            $this->diagnostics->inertHeaderComponents('MageObsidian_Storefront', [
+                'components/elements/Drawer.vue',
+                'components/navigation/SearchAutocomplete.vue',
+            ])
+        );
+    }
+
+    public function testAnOverrideOfADroppedComponentWarnsWithItsPathAndTheWayOut(): void
+    {
+        $path = '/magento/app/design/frontend/Agency/shop/MageObsidian_Storefront/web/components/navigation/PrimaryNav.vue';
+
+        $result = $this->diagnostics->evaluateInertHeaderOverrides(['default' => 'native'], [$path]);
+
+        $this->assertSame('warn', $result->status);
+        $this->assertStringContainsString($path, $result->message);
+        $this->assertStringContainsString('1 header component override(s)', $result->message);
+        $this->assertStringContainsString('header_mode to islands', $result->hint);
+        $this->assertStringContainsString('Magento_Theme/templates/html/header/native/', $result->hint);
+    }
+
+    public function testAnOverrideIsHarmlessWhileTheIslandsHeaderIsActive(): void
+    {
+        $result = $this->diagnostics->evaluateInertHeaderOverrides(['default' => 'islands'], ['/a/PrimaryNav.vue']);
+
+        $this->assertSame('ok', $result->status);
+    }
+
+    public function testNoOverridesIsHealthyEvenInNativeMode(): void
+    {
+        $result = $this->diagnostics->evaluateInertHeaderOverrides(['default' => 'native'], []);
+
+        $this->assertSame('ok', $result->status);
+    }
+
+    public function testAVersionedTypecheckConfigWarnsWithItsPathAndTheWayOut(): void
+    {
+        $path = '/magento/app/design/frontend/Agency/shop/tsconfig.typecheck.json';
+
+        $result = $this->diagnostics->evaluateVersionedTypecheckConfigs([$path]);
+
+        $this->assertSame('warn', $result->status);
+        $this->assertStringContainsString($path, $result->message);
+        $this->assertStringContainsString('.precompiled/<theme>/', $result->hint);
+    }
+
+    public function testNoVersionedTypecheckConfigIsHealthy(): void
+    {
+        $this->assertSame('ok', $this->diagnostics->evaluateVersionedTypecheckConfigs([])->status);
+    }
+
+    public function testStaleCriticalCssIsAWarningWithTheRegenerateCommand(): void
+    {
+        $path = '/magento/app/design/frontend/Agency/shop/web/critical/catalog_category_view.css';
+
+        $result = $this->diagnostics->evaluateCriticalCssFreshness([$path]);
+
+        $this->assertSame('warn', $result->status);
+        $this->assertSame('Critical CSS freshness', $result->name);
+        $this->assertStringContainsString($path, $result->message);
+        $this->assertStringContainsString('mage-obsidian:frontend:critical-css --handle <handle>', $result->hint);
+    }
+
+    public function testFreshCriticalCssIsHealthy(): void
+    {
+        $this->assertSame('ok', $this->diagnostics->evaluateCriticalCssFreshness([])->status);
+    }
 }

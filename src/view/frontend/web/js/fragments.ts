@@ -2,16 +2,8 @@
 //
 // SPDX-FileCopyrightText: 2026 Jeanmarcos Juarez
 // SPDX-License-Identifier: MIT
-import type { App } from 'vue';
-import {
-    hydrateAll,
-    type IslandAnnouncement,
-    type IslandElement,
-} from 'mage-obsidian/runtime/islands.ts';
-import islandComponents from 'mage-obsidian/runtime/islandComponents.ts';
-import { LifecycleEvent, type IslandEvent } from 'mage-obsidian/runtime/lifecycleEvents.ts';
-import { MutationPhase } from 'mage-obsidian/runtime/mutationEvent.ts';
-import events from 'MageObsidian_ModernFrontend::js/events';
+import { hydrateAll, type IslandElement } from 'mage-obsidian/runtime/islands.ts';
+import { createIslandDeps } from 'MageObsidian_ModernFrontend::js/island-runtime';
 
 export const DATA_MAGE_OBSIDIAN_STYLE = 'data-mage-obsidian-style';
 
@@ -27,8 +19,6 @@ const URL_BEARING_ATTRS = new Set([
     'background',
 ]);
 const UNSAFE_SCHEME_PATTERN = /^(?:javascript|vbscript|data:text\/html):/i;
-
-type IslandDiscoverDeps = Parameters<typeof hydrateAll>[1];
 
 interface ConstructableStyleSheet {
     replaceSync(text: string): void;
@@ -73,12 +63,6 @@ export interface SwapRegionOptions {
 
 const adoptedPerDocument = new WeakMap<object, Set<string>>();
 const claimedIslands = new WeakSet<object>();
-
-const ISLAND_EVENT: Record<MutationPhase, LifecycleEvent> = {
-    [MutationPhase.Before]: LifecycleEvent.IslandMountBefore,
-    [MutationPhase.After]: LifecycleEvent.IslandMountAfter,
-    [MutationPhase.Failed]: LifecycleEvent.IslandMountFailed,
-};
 
 function hashStyleContent(css: string): string {
     let hash = 0x811c9dc5;
@@ -301,67 +285,6 @@ function collectUnmountedIslands(region: ParentNode): (Element & IslandElement)[
     return fresh;
 }
 
-function observeOnce(element: HTMLElement, onVisible: () => void): void {
-    if (typeof IntersectionObserver !== 'function') {
-        onVisible();
-        return;
-    }
-    const observer = new IntersectionObserver((entries) => {
-        for (const entry of entries) {
-            if (entry.isIntersecting) {
-                observer.unobserve(entry.target);
-                onVisible();
-            }
-        }
-    });
-    observer.observe(element);
-}
-
-function announce(phase: MutationPhase, detail: IslandAnnouncement): void {
-    void events.dispatch(ISLAND_EVENT[phase], {
-        component: detail.component,
-        strategy: detail.strategy,
-        element: detail.element,
-        durationMs: detail.durationMs,
-        error: detail.error,
-    } satisfies IslandEvent);
-}
-
-let cachedDepsPromise: Promise<IslandDiscoverDeps> | null = null;
-
-function loadBrowserIslandDeps(): Promise<IslandDiscoverDeps> {
-    if (!cachedDepsPromise) {
-        cachedDepsPromise = Promise.all([
-            import('vue'),
-            import('MageObsidian_ModernFrontend::js/i18n'),
-            import('MageObsidian_ModernFrontend::js/safe-html'),
-        ]).then(([{ createApp, createSSRApp }, { default: obsidianI18n }, { default: safeHtml }]) => ({
-            resolveComponent: (name: string) => islandComponents[name],
-            createApp: (component: unknown, props: Record<string, unknown>, hydrate: boolean) =>
-                (hydrate ? createSSRApp : createApp)(
-                    component as Parameters<typeof createApp>[0],
-                    props,
-                ),
-            clearContainer: (element) => {
-                (element as unknown as HTMLElement).innerHTML = '';
-            },
-            announce,
-            configureApp: (app) => {
-                const vueApp = app as unknown as App;
-                vueApp.use(obsidianI18n);
-                vueApp.use(safeHtml);
-                const sharedPinia =
-                    typeof window !== 'undefined' ? window.__MAGE_OBSIDIAN_PINIA__ : undefined;
-                if (sharedPinia) {
-                    vueApp.use(sharedPinia);
-                }
-            },
-            observe: (element, onVisible) => observeOnce(element as unknown as HTMLElement, onVisible),
-        }));
-    }
-    return cachedDepsPromise;
-}
-
 export function adoptFragmentStyles(root: ParentNode = document): number {
     const doc =
         (root as Node).ownerDocument ??
@@ -379,8 +302,7 @@ export async function mountIslands(region: ParentNode = document): Promise<void>
     if (markers.length === 0) {
         return;
     }
-    const resolvedDeps = await loadBrowserIslandDeps();
-    hydrateAll(markers, resolvedDeps);
+    hydrateAll(markers, createIslandDeps());
 }
 
 export async function swapRegion(

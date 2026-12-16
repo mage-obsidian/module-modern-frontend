@@ -20,6 +20,7 @@ use Magento\Framework\View\Asset\Repository;
 use Magento\Framework\View\Element\Block\ArgumentInterface;
 use MageObsidian\ModernFrontend\Api\Data\ConfigInterface;
 use MageObsidian\ModernFrontend\Model\Config\ConfigProvider;
+use MageObsidian\ModernFrontend\Model\Island\IslandStrategy;
 use MageObsidian\ModernFrontend\Service\Csp\PaymentPages;
 use MageObsidian\ModernFrontend\Service\EagerIslandRegistry;
 use MageObsidian\ModernFrontend\Service\IslandManifest;
@@ -280,7 +281,8 @@ class ViteResolver implements ArgumentInterface
      *
      * @param string $componentName Component name in the format "Vendor::Component".
      * @param array $props Properties to pass to the Vue component.
-     * @param bool $eager Mount immediately instead of on viewport entry (above-the-fold).
+     * @param bool|string $eager `true` mounts immediately, `false` on viewport entry; a string
+     *     names a strategy: `eager`, `visible`, `idle`, `interaction` or `section:<name>`.
      * @param string $serverHtml Server-rendered markup to paint inside the marker.
      * @param bool $hydrate Whether that markup is the component's initial state.
      *
@@ -289,7 +291,7 @@ class ViteResolver implements ArgumentInterface
     public function renderVueComponent(
         string $componentName,
         array $props = [],
-        bool $eager = false,
+        bool|string $eager = false,
         string $serverHtml = '',
         bool $hydrate = false
     ): string {
@@ -300,7 +302,12 @@ class ViteResolver implements ArgumentInterface
         // JSON-encodable.
         $propsAttr = PropsEncoder::encodeAttribute($componentName, $props);
         $componentAttr = htmlspecialchars($componentUrl, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        $strategy = $eager ? 'eager' : 'visible';
+        $declared = IslandStrategy::tryFromDeclaration($eager);
+        $strategy = htmlspecialchars(
+            is_bool($eager) ? $declared->value : $eager,
+            ENT_QUOTES | ENT_SUBSTITUTE,
+            'UTF-8'
+        );
 
         // Eager islands mount synchronously at bootstrap. Emit modulepreload for
         // this island's dependency chunks right here, so the browser fetches the
@@ -308,7 +315,7 @@ class ViteResolver implements ArgumentInterface
         // once the bootstrap dynamically imports the component. Emitting per
         // marker (deduplicated across the request) covers islands rendered after
         // the bootstrap block too — e.g. body-end drawers/toasts.
-        $preload = $eager ? $this->renderEagerPreload($relativePath . '.js') : '';
+        $preload = $declared?->preloadsChunks() ? $this->renderEagerPreload($relativePath . '.js') : '';
 
         $serverHtml = WhitespaceCondenser::condense($serverHtml);
         $hydrateAttr = $hydrate && $serverHtml !== '' ? ' data-hydrate' : '';
@@ -405,6 +412,7 @@ class ViteResolver implements ArgumentInterface
      * @param string $iconSet Icon set (solid, outline).
      * @param string $size Icon size (16, 20, 24).
      * @param string $class Classes for the `<svg>`.
+     * @param bool $inline Embed the paths instead of referencing the sprite.
      *
      * @return string
      */
@@ -413,6 +421,7 @@ class ViteResolver implements ArgumentInterface
         string $iconSet = self::ICON_SET_SOLID,
         string $size = '24',
         string $class = '',
+        bool $inline = false,
     ): string {
         $problem = $this->iconProblem($iconName, $iconSet, $size);
         if ($problem !== null) {
@@ -432,7 +441,7 @@ class ViteResolver implements ArgumentInterface
             ? ''
             : ' class="' . htmlspecialchars($class, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '"';
 
-        if ($this->isStaticCrossOrigin()) {
+        if ($inline || $this->isStaticCrossOrigin()) {
             $inlineBody = $this->resolveInlineIconBody($relativeIcon);
             if ($inlineBody !== null) {
                 return sprintf(

@@ -55,4 +55,32 @@ describe("storefront islands bootstrap", () => {
         ).toBe(true);
         logSpy.mockRestore();
     });
+
+    it("keeps the island runtime out of the page until an interaction island is touched", async () => {
+        document.body.innerHTML =
+            '<div id="lazy" data-mage-island data-component="https://shop.test/static/generated/Vendor_Mod/components/Badge.min.js" data-strategy="interaction"><button type="button" id="go">Go</button></div>';
+
+        const { default: islandComponents } = await import("mage-obsidian/runtime/islandComponents.ts");
+        const load = vi.fn(async () => ({
+            default: {
+                render() {
+                    return h("span", { class: "badge" }, "Interactive");
+                },
+            },
+        }));
+        islandComponents["Vendor_Mod/components/Badge"] = load;
+
+        await import("../../view/frontend/web/js/islands.ts");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        expect(load).not.toHaveBeenCalled();
+        expect(document.getElementById("lazy").dataset.mageIslandMounted).toBeUndefined();
+
+        document.getElementById("go").click();
+
+        await vi.waitFor(() => {
+            expect(document.getElementById("lazy").dataset.mageIslandReady).toBe("1");
+        });
+        expect(load).toHaveBeenCalled();
+    });
 });

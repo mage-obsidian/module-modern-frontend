@@ -2,16 +2,20 @@
 //
 // SPDX-FileCopyrightText: 2024 Jeanmarcos Juarez
 // SPDX-License-Identifier: MIT
-import { ref, computed, type ComputedRef } from 'vue';
+import type { ComputedRef } from 'vue';
 import { createActivityTracker, matchActivity } from 'mage-obsidian/runtime/activity.ts';
 import events from 'MageObsidian_ModernFrontend::js/events';
+import { createDependency, derive } from 'MageObsidian_ModernFrontend::js/derived';
 
 const GLOBAL_KEY = '__MAGE_OBSIDIAN_ACTIVITY__';
+
+export type ActivityListener = (scope: string, pending: number) => void;
 
 export interface ActivityApi {
     pending(scope: string): number;
     isBusy(scope: string): boolean;
     busy(scope: string): ComputedRef<boolean>;
+    subscribe(listener: ActivityListener): () => void;
 }
 
 declare global {
@@ -21,11 +25,21 @@ declare global {
 }
 
 function create(): ActivityApi {
-    const counts = ref<Record<string, number>>({});
+    let counts: Record<string, number> = {};
+    const dependency = createDependency();
+    const listeners = new Set<ActivityListener>();
 
     const tracker = createActivityTracker({
         onChange(scope, pending) {
-            counts.value = { ...counts.value, [scope]: pending };
+            counts = { ...counts, [scope]: pending };
+            dependency.trigger();
+            for (const listener of Array.from(listeners)) {
+                try {
+                    listener(scope, pending);
+                } catch (error) {
+                    console.error('[MageObsidian] An activity subscriber failed.', error);
+                }
+            }
         },
         onStuck(scope) {
             console.warn(
@@ -54,12 +68,21 @@ function create(): ActivityApi {
         },
     });
 
-    const pending = (scope: string): number => counts.value[scope] ?? 0;
+    const pending = (scope: string): number => {
+        dependency.track();
+        return counts[scope] ?? 0;
+    };
 
     return {
         pending,
         isBusy: (scope: string) => pending(scope) > 0,
-        busy: (scope: string) => computed(() => pending(scope) > 0),
+        busy: (scope: string) => derive(() => pending(scope) > 0),
+        subscribe(listener: ActivityListener) {
+            listeners.add(listener);
+            return () => {
+                listeners.delete(listener);
+            };
+        },
     };
 }
 

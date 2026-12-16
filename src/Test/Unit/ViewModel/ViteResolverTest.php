@@ -496,6 +496,59 @@ class ViteResolverTest extends TestCase
         $this->assertStringNotContainsString('<link', $html);
     }
 
+    #[DataProvider('deferredStrategies')]
+    public function testDeferredStrategiesEmitTheirNameAndNoPreload(string $strategy): void
+    {
+        $this->preloadFiles = ['Vendor/components/Card.js', 'lib/vue.js'];
+
+        $html = $this->buildResolver()->renderVueComponent('Vendor::Card', [], $strategy);
+
+        $this->assertStringContainsString('data-strategy="' . $strategy . '"', $html);
+        $this->assertStringNotContainsString('<link', $html);
+    }
+
+    public static function deferredStrategies(): array
+    {
+        return [
+            'idle' => ['idle'],
+            'interaction' => ['interaction'],
+            'section' => ['section:compare-products'],
+            'visible' => ['visible'],
+        ];
+    }
+
+    public function testEagerStrategyNameStillPreloads(): void
+    {
+        $this->preloadFiles = ['Vendor/components/Card.js'];
+
+        $html = $this->buildResolver()->renderVueComponent('Vendor::Card', [], 'eager');
+
+        $this->assertStringContainsString('<link rel="modulepreload"', $html);
+        $this->assertStringContainsString('data-strategy="eager"', $html);
+    }
+
+    public function testNamedArgumentKeepsWorkingWithBothTypes(): void
+    {
+        $resolver = $this->buildResolver();
+
+        $this->assertStringContainsString(
+            'data-strategy="eager"',
+            $resolver->renderVueComponent('Vendor::Card', eager: true)
+        );
+        $this->assertStringContainsString(
+            'data-strategy="interaction"',
+            $resolver->renderVueComponent('Vendor::Card', eager: 'interaction')
+        );
+    }
+
+    public function testUnknownStrategyIsEmittedEscapedSoTheRuntimeCanNameIt(): void
+    {
+        $html = $this->buildResolver()->renderVueComponent('Vendor::Card', [], 'interacton"x');
+
+        $this->assertStringContainsString('data-strategy="interacton&quot;x"', $html);
+        $this->assertStringNotContainsString('<link', $html);
+    }
+
     public function testEveryEagerPreloadHintCarriesLowFetchPriority(): void
     {
         $this->preloadFiles = ['Vendor/components/Card.js', 'lib/pinia.js', 'lib/vue.js'];
@@ -652,6 +705,38 @@ class ViteResolverTest extends TestCase
         $svg = $resolver->getHeroIcon('check', 'outline', '24');
         $this->assertStringContainsString('<use href="https://shop.example.com/static/version123/', $svg);
         $this->assertStringContainsString('24/outline/check.svg#icon"></use>', $svg);
+    }
+
+    public function testInlineFlagEmbedsPathsEvenWhenStaticIsSameOrigin(): void
+    {
+        $resolver = $this->buildCdnAwareResolver(
+            'https://shop.example.com/',
+            'https://shop.example.com/static/',
+            'https://shop.example.com/static/version123/frontend/Theme/en_US/'
+        );
+
+        $this->assertFalse($resolver->isStaticCrossOrigin());
+
+        $svg = $resolver->getHeroIcon('check', 'outline', '24', 'h-5 w-5', true);
+        $this->assertStringNotContainsString('<use ', $svg);
+        $this->assertStringContainsString('d="m4.5 12.75 6 6 9-13.5"', $svg);
+        $this->assertStringContainsString('class="h-5 w-5"', $svg);
+        $this->assertStringContainsString('stroke="currentColor"', $svg);
+    }
+
+    public function testInlineFlagDefaultsToSpriteReference(): void
+    {
+        $resolver = $this->buildCdnAwareResolver(
+            'https://shop.example.com/',
+            'https://shop.example.com/static/',
+            'https://shop.example.com/static/version123/frontend/Theme/en_US/'
+        );
+
+        $this->assertSame(
+            $resolver->getHeroIcon('check', 'outline', '24'),
+            $resolver->getHeroIcon('check', 'outline', '24', '', false)
+        );
+        $this->assertStringContainsString('<use ', $resolver->getHeroIcon('check', 'outline', '24'));
     }
 
     public function testInlinesSvgAndExposesSameOriginBaseWhenBaseStaticUrlIsCrossOrigin(): void

@@ -48,6 +48,30 @@ class DevDiagnostics
 
     public const WITHDRAW_INCOMPLETABLE_METHODS_PATH = 'checkout/mage_obsidian/withdraw_incompletable_methods';
 
+    public const HEADER_MODE_PATH = 'mage_obsidian/storefront/header_mode';
+
+    public const HEADER_MODE_NATIVE = 'native';
+
+    public const HEADER_MODE_ISLANDS = 'islands';
+
+    public const HEADER_ISLAND_COMPONENTS = [
+        'MageObsidian_Storefront' => [
+            'components/navigation/PrimaryNav.vue',
+            'components/navigation/MobileMenu.vue',
+            'components/navigation/NavAccordion.vue',
+            'components/navigation/Switcher.vue',
+            'components/cart/CartCount.vue',
+            'components/wishlist/WishlistCount.vue',
+            'components/compare/CompareCount.vue',
+        ],
+        'MageObsidian_Customer' => [
+            'components/account/AccountMenu.vue',
+        ],
+        'MageObsidian_Checkout' => [
+            'components/cart/MiniCart.vue',
+        ],
+    ];
+
     public const PAGE_CACHE_VARY_ISSUE_URL = 'https://github.com/magento/magento2/issues/40474';
 
     /**
@@ -187,6 +211,134 @@ class DevDiagnostics
      * an author writes after the build, which fails invisibly: the class is in
      * the markup and no rule ever arrives.
      */
+    /**
+     * @param array<string, mixed> $modesByStore Stored header mode per scope code; unknown values are ignored.
+     */
+    public function evaluateHeaderMode(array $modesByStore): CheckResult
+    {
+        $known = $this->knownHeaderModes($modesByStore);
+        if ($known === []) {
+            return CheckResult::ok('Header mode', 'No storefront header mode is configured.');
+        }
+
+        $islands = array_keys(array_filter(
+            $known,
+            static fn (string $mode): bool => $mode === self::HEADER_MODE_ISLANDS
+        ));
+        if ($islands === []) {
+            return CheckResult::ok('Header mode', 'The native HTML header is active in every store view.');
+        }
+
+        return CheckResult::warn(
+            'Header mode',
+            sprintf('The Vue islands header from 4.5 is active in: %s.', implode(', ', $islands)),
+            sprintf(
+                'Try the native header: bin/magento config:set %s native, then bin/magento cache:clean. '
+                    . 'The islands header stays available for the whole 4.x line and is removed in 5.0.',
+                self::HEADER_MODE_PATH
+            )
+        );
+    }
+
+    /**
+     * @param string $moduleFolder Vendor_Module folder name of a theme-level module override.
+     * @param string[] $presentFiles Paths relative to that folder's web directory.
+     * @return string[]
+     */
+    public function inertHeaderComponents(string $moduleFolder, array $presentFiles): array
+    {
+        $inert = self::HEADER_ISLAND_COMPONENTS[$moduleFolder] ?? [];
+
+        return array_values(array_intersect($inert, $presentFiles));
+    }
+
+    /**
+     * @param array<string, mixed> $modesByStore
+     * @param string[] $overriddenFiles Full paths of theme overrides of components the native header does not mount.
+     */
+    public function evaluateInertHeaderOverrides(array $modesByStore, array $overriddenFiles): CheckResult
+    {
+        $native = array_keys(array_filter(
+            $this->knownHeaderModes($modesByStore),
+            static fn (string $mode): bool => $mode === self::HEADER_MODE_NATIVE
+        ));
+        if ($native === [] || $overriddenFiles === []) {
+            return CheckResult::ok('Header overrides', 'No theme override targets a component the native header drops.');
+        }
+
+        return CheckResult::warn(
+            'Header overrides',
+            sprintf(
+                '%d header component override(s) have no effect while the native header is active (%s): %s.',
+                count($overriddenFiles),
+                implode(', ', $native),
+                implode('; ', $overriddenFiles)
+            ),
+            sprintf(
+                'Keep the customization by setting %s to islands, or move it into the theme\'s '
+                    . 'header Twig templates (Magento_Theme/templates/html/header/native/).',
+                self::HEADER_MODE_PATH
+            )
+        );
+    }
+
+    /**
+     * @param string[] $paths Full paths of tsconfig.typecheck.json files versioned in a theme root.
+     */
+    public function evaluateVersionedTypecheckConfigs(array $paths): CheckResult
+    {
+        if ($paths === []) {
+            return CheckResult::ok('Typecheck config', 'No theme versions its own tsconfig.typecheck.json.');
+        }
+
+        return CheckResult::warn(
+            'Typecheck config',
+            sprintf(
+                '%d theme(s) version a tsconfig.typecheck.json that the engine no longer reads: %s.',
+                count($paths),
+                implode('; ', $paths)
+            ),
+            'The engine generates tsconfig.typecheck.json on every build under .precompiled/<theme>/. '
+                . 'Delete the versioned copy and keep any custom compiler option in the theme tsconfig.json.'
+        );
+    }
+
+    /**
+     * @param string[] $paths Full paths of web/critical/*.css files older than the theme's generated style.css.
+     */
+    public function evaluateCriticalCssFreshness(array $paths): CheckResult
+    {
+        if ($paths === []) {
+            return CheckResult::ok('Critical CSS freshness', 'No critical CSS file is older than its theme stylesheet.');
+        }
+
+        return CheckResult::warn(
+            'Critical CSS freshness',
+            sprintf(
+                '%d critical CSS file(s) are older than web/generated/css/style.css: %s.',
+                count($paths),
+                implode('; ', $paths)
+            ),
+            'Regenerate them with bin/magento mage-obsidian:frontend:critical-css --handle <handle> after every theme build.'
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $modesByStore
+     * @return array<string, string>
+     */
+    private function knownHeaderModes(array $modesByStore): array
+    {
+        return array_filter(
+            array_map(static fn (mixed $mode): string => is_string($mode) ? $mode : '', $modesByStore),
+            static fn (string $mode): bool => in_array(
+                $mode,
+                [self::HEADER_MODE_NATIVE, self::HEADER_MODE_ISLANDS],
+                true
+            )
+        );
+    }
+
     public function evaluateTailwindBinary(
         bool $available,
         string $path,
