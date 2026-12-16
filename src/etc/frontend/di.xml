@@ -34,6 +34,11 @@
         <plugin name="mageObsidian_skipAsyncCssForObsidianThemes"
                 type="MageObsidian\ModernFrontend\Plugin\View\Result\AsyncCssThemePlugin"/>
     </type>
+    <type name="Magento\Framework\View\Result\Layout">
+        <plugin name="mageObsidian_deduplicateModuleScripts"
+                type="MageObsidian\ModernFrontend\Plugin\View\Result\DeduplicateModuleScriptsPlugin"
+                sortOrder="900"/>
+    </type>
     <type name="Magento\Csp\Api\ModeConfigManagerInterface">
         <plugin name="mageObsidian_forceReportOnlyCspInHmr"
                 type="MageObsidian\ModernFrontend\Plugin\Csp\ForceReportOnlyInHmr"/>
