@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<!--
+ This file is part of the MageObsidian - ModernFrontend project.
+
+ SPDX-FileCopyrightText: 2026 Jeanmarcos Juarez
+ SPDX-License-Identifier: MIT
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="urn:magento:framework:Event/etc/events.xsd">
+    <event name="layout_load_before">
+        <observer name="mage_obsidian_add_layout_handles"
+                  instance="MageObsidian\ModernFrontend\Observer\AddObsidianLayoutHandles"/>
+    </event>
+    <event name="customer_login">
+        <observer name="mage_obsidian_bump_private_content_version_on_get_login"
+                  instance="MageObsidian\ModernFrontend\Observer\BumpPrivateContentVersionOnGetLogin"/>
+    </event>
+</config>

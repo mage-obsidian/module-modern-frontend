@@ -523,4 +523,66 @@ class DevDiagnosticsTest extends TestCase
     {
         $this->assertSame(CheckResult::STATUS_OK, $this->diagnostics->evaluateCmsDelta(0, [])->status);
     }
+
+    public function testTailwindBinaryVersionMismatchAgainstOxideWarnsNamingBothVersions(): void
+    {
+        $result = $this->diagnostics->evaluateTailwindBinary(true, '/magento/bin/tailwindcss', '4.2.0', '4.3.1');
+
+        $this->assertSame(CheckResult::STATUS_WARN, $result->status);
+        $this->assertStringContainsString('4.2.0', $result->message);
+        $this->assertStringContainsString('4.3.1', $result->message);
+        $this->assertStringContainsString('@tailwindcss/oxide', $result->message);
+        $this->assertStringContainsString('4.3.1', $result->hint);
+    }
+
+    public function testTailwindBinaryMatchingOxideVersionIsOk(): void
+    {
+        $result = $this->diagnostics->evaluateTailwindBinary(true, '/magento/bin/tailwindcss', 'v4.3.1', '4.3.1');
+
+        $this->assertTrue($result->isOk());
+        $this->assertStringContainsString('v4.3.1', $result->message);
+    }
+
+    public function testExtractOxideVersionReadsManifestVersion(): void
+    {
+        $this->assertSame(
+            '4.3.1',
+            $this->diagnostics->extractOxideVersion('{"name":"@tailwindcss/oxide","version":"4.3.1"}')
+        );
+        $this->assertNull($this->diagnostics->extractOxideVersion(null));
+        $this->assertNull($this->diagnostics->extractOxideVersion('invalid'));
+    }
+
+    public function testWithdrawIncompletableMethodsSetToZeroWarnsWithRiskAndFix(): void
+    {
+        $result = $this->diagnostics->evaluateWithdrawIncompletableMethods('0');
+
+        $this->assertSame(CheckResult::STATUS_WARN, $result->status);
+        $this->assertFalse($result->isError());
+        $this->assertStringContainsString(DevDiagnostics::WITHDRAW_INCOMPLETABLE_METHODS_PATH, $result->message);
+        $this->assertStringContainsString('can never be collected', $result->message);
+        $this->assertStringContainsString('config:set', $result->hint);
+        $this->assertStringContainsString(DevDiagnostics::WITHDRAW_INCOMPLETABLE_METHODS_PATH . ' 1', $result->hint);
+    }
+
+    public function testWithdrawIncompletableMethodsSetToOneIsOk(): void
+    {
+        $result = $this->diagnostics->evaluateWithdrawIncompletableMethods('1');
+
+        $this->assertTrue($result->isOk());
+        $this->assertSame('', $result->hint);
+    }
+
+    public function testWithdrawIncompletableMethodsUnsetIsOk(): void
+    {
+        $this->assertTrue($this->diagnostics->evaluateWithdrawIncompletableMethods(null)->isOk());
+        $this->assertTrue($this->diagnostics->evaluateWithdrawIncompletableMethods('')->isOk());
+    }
+
+    public function testWithdrawIncompletableMethodsNeverFailsTheDoctor(): void
+    {
+        $this->assertFalse(
+            $this->diagnostics->hasError([$this->diagnostics->evaluateWithdrawIncompletableMethods('0')])
+        );
+    }
 }

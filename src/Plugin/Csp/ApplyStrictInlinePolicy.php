@@ -15,6 +15,8 @@ use Magento\Csp\Model\Policy\FetchPolicy;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\Request\Http;
 use Magento\Store\Model\ScopeInterface;
+use MageObsidian\ModernFrontend\Service\Csp\CspHandleReader;
+use MageObsidian\ModernFrontend\Service\RenderContext;
 use MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector;
 
 class ApplyStrictInlinePolicy
@@ -32,7 +34,9 @@ class ApplyStrictInlinePolicy
         private readonly ObsidianThemeDetector $themeDetector,
         private readonly Http $request,
         private readonly ScopeConfigInterface $scopeConfig,
-        private readonly array $inlineStylePages = []
+        private readonly array $inlineStylePages = [],
+        private readonly ?CspHandleReader $cspHandles = null,
+        private readonly ?RenderContext $renderContext = null
     ) {
     }
 
@@ -63,17 +67,42 @@ class ApplyStrictInlinePolicy
 
     private function inlineStylesForPage(): ?bool
     {
-        $page = (string)$this->request->getFullActionName();
-        if (!in_array($page, $this->inlineStylePages, true)) {
+        $matched = $this->matchedHandle();
+        if ($matched === null) {
             return false;
         }
 
         $configured = $this->scopeConfig->getValue(
-            sprintf(self::PAGE_STYLES_PATH, $page),
+            sprintf(self::PAGE_STYLES_PATH, $matched),
             ScopeInterface::SCOPE_STORE
         );
 
         return $configured === null ? true : null;
+    }
+
+    private function matchedHandle(): ?string
+    {
+        $allowed = array_values(array_unique([
+            ...$this->inlineStylePages,
+            ...($this->cspHandles?->getHandles() ?? []),
+        ]));
+
+        if ($allowed === []) {
+            return null;
+        }
+
+        $page = (string)$this->request->getFullActionName();
+        if ($page !== '' && in_array($page, $allowed, true)) {
+            return $page;
+        }
+
+        foreach ($this->renderContext?->getHandles() ?? [] as $handle) {
+            if (in_array($handle, $allowed, true)) {
+                return $handle;
+            }
+        }
+
+        return null;
     }
 
     private function withInline(FetchPolicy $policy, bool $inline): FetchPolicy

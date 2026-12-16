@@ -12,6 +12,7 @@ namespace MageObsidian\ModernFrontend\Model\SchemaOrg\Builder;
 use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
+use MageObsidian\ModernFrontend\Model\SchemaOrg\HtmlTextExtractor;
 use Throwable;
 
 trait NodeValues
@@ -27,6 +28,17 @@ trait NodeValues
         $text = trim((string)$value);
 
         return $text !== '' ? $text : null;
+    }
+
+    private function plainText(mixed $value): ?string
+    {
+        if (!is_scalar($value)) {
+            return null;
+        }
+
+        $extracted = HtmlTextExtractor::extract((string)$value);
+
+        return $extracted !== '' ? $extracted : null;
     }
 
     private function enumUrl(mixed $value): ?string

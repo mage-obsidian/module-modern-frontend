@@ -16,61 +16,30 @@ use Magento\Framework\Exception\LocalizedException;
 
 class ThemeList implements ThemeListInterface
 {
-    /**
-     * @var array|null
-     */
-    private ?array $enabled = null;
-    /**
-     * @var array|null
-     */
-    private ?array $all = null;
-
-    /**
-     * ThemeList constructor.
-     *
-     * @param Loader $loader
-     */
     public function __construct(
         private readonly Loader $loader,
     ) {
     }
 
-    /**
-     * Get all enabled themes.
-     *
-     * @throws FileSystemException
-     * @throws LocalizedException
-     */
     public function getAllEnabled(): array
     {
-        if (null === $this->enabled) {
-            $all = $this->getAll();
-            if (empty($all)) {
-                return [];
-            }
-            $this->enabled = [];
-            foreach ($all as $themeName => $themeConfig) {
-                $isEnabled = filter_var($themeConfig['data']['features']['compatibility'], FILTER_VALIDATE_BOOLEAN);
-                if ($isEnabled) {
-                    $this->enabled[$themeName] = $themeConfig;
-                }
+        $all = $this->getAll();
+        if (empty($all)) {
+            return [];
+        }
+        $enabled = [];
+        foreach ($all as $themeName => $themeConfig) {
+            $isEnabled = filter_var($themeConfig['data']['features']['compatibility'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            if ($isEnabled) {
+                $enabled[$themeName] = $themeConfig;
             }
         }
-        return $this->enabled;
+
+        return $enabled;
     }
 
-    /**
-     * Get all themes.
-     *
-     * @return array
-     * @throws FileSystemException
-     * @throws LocalizedException
-     */
     public function getAll(): array
     {
-        if (null === $this->all) {
-            $this->all = $this->loader->load();
-        }
-        return $this->all;
+        return $this->loader->load();
     }
 }

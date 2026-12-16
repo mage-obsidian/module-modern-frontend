@@ -6,9 +6,9 @@ export type Decoder<T> = (value: unknown) => T;
 
 export type Decoded<D> = D extends Decoder<infer T> ? T : never;
 
-type Fields = Record<string, Decoder<unknown>>;
+export type Fields = Record<string, Decoder<unknown>>;
 
-type Shape<F extends Fields> = { [K in keyof F]: Decoded<F[K]> };
+export type Shape<F extends Fields> = { [K in keyof F]: Decoded<F[K]> };
 
 const DECIMAL_TEXT = /^-?\d+(\.\d+)?$/;
 
@@ -27,6 +27,18 @@ const toNumber = (value: unknown): number | null => {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+    if (!isRecord(value)) {
+        return false;
+    }
+    try {
+        const prototype = Object.getPrototypeOf(value);
+        return prototype === null || Object.getPrototypeOf(prototype) === null;
+    } catch {
+        return false;
+    }
+};
 
 export function int<F = number>(fallback: F): Decoder<number | F> {
     return (value) => {
@@ -92,5 +104,14 @@ export function shape<F extends Fields>(fields: F): Decoder<Shape<F> | null> {
 }
 
 export function strictShape<F extends Fields>(fields: F): Decoder<Shape<F> | null> {
-    return (value) => (isRecord(value) ? decodeFields(fields, value) : null);
+    return (value) => {
+        if (!isPlainObject(value)) {
+            return null;
+        }
+        try {
+            return decodeFields(fields, value);
+        } catch {
+            return null;
+        }
+    };
 }

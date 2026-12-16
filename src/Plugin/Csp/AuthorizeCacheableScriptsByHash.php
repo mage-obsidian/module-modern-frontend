@@ -16,6 +16,7 @@ use Magento\Csp\Model\Policy\FetchPolicy;
 use Magento\Framework\View\Helper\SecureHtmlRender\TagData;
 use MageObsidian\ModernFrontend\Service\Csp\InlineScriptPolicy;
 use MageObsidian\ModernFrontend\Service\Csp\ResponseCacheability;
+use MageObsidian\ModernFrontend\Service\RenderContext;
 use MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector;
 
 class AuthorizeCacheableScriptsByHash
@@ -32,19 +33,23 @@ class AuthorizeCacheableScriptsByHash
         private readonly ObsidianThemeDetector $themeDetector,
         private readonly InlineScriptPolicy $inlineScriptPolicy,
         private readonly ResponseCacheability $cacheability,
-        private readonly DynamicCollector $dynamicCollector
+        private readonly DynamicCollector $dynamicCollector,
+        private readonly ?RenderContext $renderContext = null
     ) {
     }
 
     public function aroundProcessTag(InlineUtil $subject, callable $proceed, TagData $tagData): TagData
     {
         $content = (string)$tagData->getContent();
-        if ($tagData->getTag() !== self::SCRIPT
-            || $content === ''
-            || !$this->themeDetector->isActive()
-            || $this->inlineScriptPolicy->allowsInlineScripts()
-            || !$this->cacheability->mayBeStored()
-        ) {
+        if ($tagData->getTag() !== self::SCRIPT || $content === '' || !$this->themeDetector->isActive()) {
+            return $proceed($tagData);
+        }
+
+        if ($this->renderContext?->isEmail() === true) {
+            return $tagData;
+        }
+
+        if ($this->inlineScriptPolicy->allowsInlineScripts() || !$this->cacheability->mayBeStored()) {
             return $proceed($tagData);
         }
 

@@ -10,16 +10,14 @@ declare(strict_types=1);
 namespace MageObsidian\ModernFrontend\Plugin\Csp;
 
 use Magento\Csp\Model\BlockCache;
-use Magento\Framework\App\CacheInterface;
-use Magento\Framework\Serialize\SerializerInterface;
+use Magento\Framework\Cache\LockGuardedCacheLoader;
+use Magento\Framework\View\Layout;
 use MageObsidian\ModernFrontend\Model\Csp\BlockPolicyFrames;
 use MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector;
 
 class ScopeBlockCachePolicies
 {
     public function __construct(
-        private readonly CacheInterface $cache,
-        private readonly SerializerInterface $serializer,
         private readonly BlockPolicyFrames $frames,
         private readonly ObsidianThemeDetector $themeDetector
     ) {
@@ -49,15 +47,40 @@ class ScopeBlockCachePolicies
         $tags = [],
         $lifeTime = null
     ) {
-        if (!$this->frames->isOpen((string)$identifier)) {
+        $id = (string)$identifier;
+        if (!$this->frames->isOpen($id)) {
             return $proceed($data, $identifier, $tags, $lifeTime);
         }
 
-        $policies = $this->frames->close((string)$identifier);
-        if ($policies !== []) {
-            $data = $this->serializer->serialize(['policies' => $policies, 'html' => (string)$data]);
+        $policies = $this->frames->closePolicies($id);
+        $this->frames->enterSave($policies);
+        try {
+            return $proceed($data, $identifier, $tags, $lifeTime);
+        } finally {
+            $this->frames->leaveSave();
         }
+    }
 
-        return $this->cache->save($data, $identifier, $tags, $lifeTime);
+    public function aroundLockedLoadData(
+        LockGuardedCacheLoader $subject,
+        callable $proceed,
+        string $lockName,
+        callable $dataLoader,
+        callable $dataCollector,
+        callable $dataSaver
+    ) {
+        $depth = $this->frames->depth();
+        try {
+            return $proceed($lockName, $dataLoader, $dataCollector, $dataSaver);
+        } finally {
+            $this->frames->unwindTo($depth);
+        }
+    }
+
+    public function afterGetOutput(Layout $subject, mixed $result): mixed
+    {
+        $this->frames->unwindTo(0);
+
+        return $result;
     }
 }

@@ -10,12 +10,15 @@ declare(strict_types=1);
 namespace MageObsidian\ModernFrontend\Framework\Module;
 
 use MageObsidian\ModernFrontend\Api\ConfigManagerInterface;
+use Magento\Framework\App\Area;
 use Magento\Framework\Exception\FileSystemException;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Module\Manager as MagentoManager;
 use Magento\Framework\Module\ModuleListInterface;
 use Magento\Framework\Module\Output;
+use Magento\Framework\View\Design\Theme\FlyweightFactory;
 use Magento\Framework\View\DesignInterface;
+use Throwable;
 
 class Manager extends MagentoManager
 {
@@ -37,25 +40,51 @@ class Manager extends MagentoManager
         ModuleListInterface $moduleList,
         private readonly DesignInterface $design,
         private readonly ConfigManagerInterface $configManager,
-        array $outputConfigPaths = []
+        array $outputConfigPaths = [],
+        private readonly ?FlyweightFactory $themes = null
     ) {
         parent::__construct($outputConfig, $moduleList, $outputConfigPaths);
     }
 
-    /**
-     * Check if the current theme is enabled.
-     *
-     * @throws LocalizedException
-     * @throws FileSystemException
-     */
     private function isThemeEnabled(): bool
     {
-        $themeCode = (string)$this->design->getDesignTheme()->getCode();
+        $themeCode = $this->resolveThemeCode();
         if ($themeCode === '') {
             return false;
         }
 
         return $this->themeEnabled[$themeCode] ??= $this->configManager->isThemeEnabled($themeCode);
+    }
+
+    private function resolveThemeCode(): string
+    {
+        $themeCode = (string)$this->design->getDesignTheme()->getCode();
+        if ($themeCode !== '') {
+            return $themeCode;
+        }
+
+        $configuredTheme = (string)$this->design->getConfigurationDesignTheme(Area::AREA_FRONTEND);
+        if ($configuredTheme === '') {
+            return '';
+        }
+
+        if ($this->themes !== null) {
+            try {
+                return (string)$this->themes->create($configuredTheme, Area::AREA_FRONTEND)->getCode();
+            } catch (Throwable) {
+                return '';
+            }
+        }
+
+        if (!is_numeric($configuredTheme)) {
+            $prefix = Area::AREA_FRONTEND . '/';
+
+            return str_starts_with($configuredTheme, $prefix)
+                ? substr($configuredTheme, strlen($prefix))
+                : $configuredTheme;
+        }
+
+        return '';
     }
 
     /**

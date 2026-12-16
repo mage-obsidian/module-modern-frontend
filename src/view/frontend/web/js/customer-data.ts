@@ -22,8 +22,15 @@
  * components that never import it pay nothing. Requires `pinia` in the theme's
  * `exposeNpmPackages` (the build fails loudly otherwise).
  */
-import { createSectionStore } from 'MageObsidian_ModernFrontend::js/section-store';
+import {
+    createSectionStore,
+    registerRequestDecorator,
+    clearRequestDecorators,
+    type RequestDecorator,
+} from 'MageObsidian_ModernFrontend::js/section-store';
 import { readSectionRuntimeConfig } from 'mage-obsidian/runtime/sectionStoreCore.ts';
+
+export { registerRequestDecorator, clearRequestDecorators, type RequestDecorator };
 
 // Lifetime + expirable sections published by PHP (SectionDataConfig). They feed
 // the time-based backstop so a section whose server data changed without a POST
@@ -47,6 +54,7 @@ export const useCustomerData = createSectionStore({
     expirableSections: runtime.expirableSections,
     sessionLifetimeSeconds: runtime.sessionLifetimeSeconds,
     sessionSections: runtime.sessionSections,
+    requiredSections: runtime.requiredSections,
 });
 
 export default useCustomerData;

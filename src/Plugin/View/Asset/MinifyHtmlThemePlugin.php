@@ -56,7 +56,11 @@ class MinifyHtmlThemePlugin
     private function isObsidianTheme(): bool
     {
         try {
-            $themeCode = (string)$this->design->getDesignTheme()->getCode();
+            $theme = $this->design->getDesignTheme();
+            $themeCode = (string)$theme->getCode();
+            if ($themeCode === '') {
+                $themeCode = (string)$theme->getThemePath();
+            }
             return $themeCode !== '' && $this->configManager->isThemeEnabled($themeCode);
         } catch (Throwable $e) {
             $this->logger->warning(

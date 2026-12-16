@@ -25,4 +25,13 @@ class RecordBlockPolicies
 
         return $result;
     }
+
+    public function afterCollect(DynamicCollector $subject, array $result): array
+    {
+        if ($this->frames->isSaving()) {
+            return $this->frames->savingPolicies();
+        }
+
+        return $result;
+    }
 }

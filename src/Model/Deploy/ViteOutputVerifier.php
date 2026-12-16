@@ -11,7 +11,9 @@ namespace MageObsidian\ModernFrontend\Model\Deploy;
 
 use Magento\Framework\App\Filesystem\DirectoryList;
 use Magento\Framework\Exception\FileSystemException;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Filesystem\DriverInterface;
+use Magento\Framework\Phrase;
 use MageObsidian\ModernFrontend\Api\ConfigManagerInterface;
 use MageObsidian\ModernFrontend\Api\Data\ConfigInterface;
 
@@ -194,6 +196,184 @@ class ViteOutputVerifier
         }
 
         return $unbuilt;
+    }
+
+    public function verifyManifests(array $options = []): array
+    {
+        $errors = [];
+
+        foreach ($this->configManager->get()['themes'] ?? [] as $theme => $definition) {
+            $themeCode = (string)$theme;
+            if (!$this->targets->includesTheme($themeCode, $options)) {
+                continue;
+            }
+
+            $src = is_string($definition['src'] ?? null) ? $definition['src'] : '';
+            $generatedDir = $src !== ''
+                ? $src . '/' . self::WEB_PATH . '/' . ConfigInterface::GENERATED_PATH
+                : '';
+            $themeErrors = $this->verifyThemeManifest($generatedDir);
+            if ($themeErrors !== []) {
+                $errors[$themeCode] = $themeErrors;
+            }
+        }
+
+        return $errors;
+    }
+
+    public function assertValidPrebuilt(array $options = []): void
+    {
+        $errors = $this->verifyManifests($options);
+        if ($errors === []) {
+            return;
+        }
+
+        $parts = [];
+        foreach ($errors as $theme => $missing) {
+            $parts[] = sprintf('%s (%s)', $theme, implode(', ', $missing));
+        }
+
+        throw new LocalizedException(new Phrase(
+            'MageObsidian Vite output verification failed for theme(s): %1',
+            [implode('; ', $parts)]
+        ));
+    }
+
+    private function verifyThemeManifest(string $generatedDir): array
+    {
+        if ($generatedDir === '' || !$this->driver->isDirectory($generatedDir)) {
+            return [self::MANIFEST_FILE];
+        }
+
+        if (!$this->isConfinedFile($generatedDir, self::MANIFEST_FILE)) {
+            return [self::MANIFEST_FILE];
+        }
+
+        $manifestPath = rtrim($generatedDir, '/') . '/' . self::MANIFEST_FILE;
+        try {
+            $raw = $this->driver->fileGetContents($manifestPath);
+        } catch (FileSystemException) {
+            return [self::MANIFEST_FILE];
+        }
+
+        $decodedObject = json_decode($raw);
+        if (!($decodedObject instanceof \stdClass)) {
+            return [self::MANIFEST_FILE . ' (invalid JSON object)'];
+        }
+
+        $manifest = json_decode($raw, true);
+        if (!is_array($manifest) || $manifest === []) {
+            return [self::MANIFEST_FILE . ' (empty manifest)'];
+        }
+
+        $visited = [];
+        $missing = [];
+        $queue = array_keys($manifest);
+
+        while ($queue !== []) {
+            $key = array_shift($queue);
+            $keyString = (string)$key;
+            if (isset($visited[$keyString])) {
+                continue;
+            }
+            $visited[$keyString] = true;
+
+            $entry = $manifest[$key] ?? null;
+            if (!is_array($entry) || !is_string($entry['file'] ?? null) || trim($entry['file']) === '') {
+                $missing[sprintf('%s (missing file entry)', $keyString)] = true;
+                continue;
+            }
+
+            if (!$this->isConfinedFile($generatedDir, $entry['file'])) {
+                $missing[$entry['file']] = true;
+            }
+
+            foreach (['css', 'assets'] as $assetField) {
+                $list = $entry[$assetField] ?? [];
+                if (!is_array($list)) {
+                    $missing[sprintf('%s (invalid %s list)', $keyString, $assetField)] = true;
+                    continue;
+                }
+                foreach ($list as $assetPath) {
+                    if (!is_string($assetPath) || !$this->isConfinedFile($generatedDir, $assetPath)) {
+                        $missing[is_string($assetPath) && $assetPath !== '' ? $assetPath : sprintf('%s (invalid %s entry)', $keyString, $assetField)] = true;
+                    }
+                }
+            }
+
+            foreach (['imports', 'dynamicImports'] as $edgeField) {
+                $edges = $entry[$edgeField] ?? [];
+                if (!is_array($edges)) {
+                    $missing[sprintf('%s (invalid %s list)', $keyString, $edgeField)] = true;
+                    continue;
+                }
+                foreach ($edges as $ref) {
+                    if (!is_string($ref) || trim($ref) === '') {
+                        $missing[sprintf('%s (invalid %s entry)', $keyString, $edgeField)] = true;
+                        continue;
+                    }
+                    if (!self::isSafeRelativePath($ref)) {
+                        $missing[$ref] = true;
+                        continue;
+                    }
+                    if (array_key_exists($ref, $manifest)) {
+                        if (!isset($visited[$ref])) {
+                            $queue[] = $ref;
+                        }
+                    } elseif (!$this->isConfinedFile($generatedDir, $ref)) {
+                        $missing[$ref] = true;
+                    }
+                }
+            }
+        }
+
+        return array_keys($missing);
+    }
+
+    private static function isSafeRelativePath(string $relativePath): bool
+    {
+        if (
+            $relativePath === ''
+            || str_contains($relativePath, "\0")
+            || str_contains($relativePath, '\\')
+            || str_starts_with($relativePath, '/')
+        ) {
+            return false;
+        }
+
+        foreach (explode('/', $relativePath) as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function isConfinedFile(string $baseDir, string $relativePath): bool
+    {
+        if (!self::isSafeRelativePath($relativePath)) {
+            return false;
+        }
+
+        $candidate = rtrim($baseDir, '/') . '/' . $relativePath;
+        if (!$this->driver->isExists($candidate) || $this->driver->isDirectory($candidate)) {
+            return false;
+        }
+
+        if (is_dir($baseDir)) {
+            $realBase = realpath($baseDir);
+            $realCandidate = realpath($candidate);
+            if ($realBase === false || $realCandidate === false) {
+                return false;
+            }
+            $prefix = rtrim($realBase, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+            if (!str_starts_with($realCandidate, $prefix)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

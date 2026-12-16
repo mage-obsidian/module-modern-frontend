@@ -68,16 +68,26 @@ class ClassCandidatesTest extends TestCase
     {
         $this->assertSame(
             ['p-4'],
-            ClassCandidates::extract('<div class="pagebuilder-mobile-hidden p-4"></div>', ['pagebuilder-'])
+            ClassCandidates::extract('<div class="legacy-box p-4"></div>', ['legacy-'])
         );
     }
 
-    public function testKeepsEverythingWithoutPrefixes(): void
+    public function testExcludesPageBuilderStructuralMasterClassesByDefault(): void
     {
-        $this->assertSame(
-            ['p-4', 'pagebuilder-mobile-hidden'],
-            ClassCandidates::extract('<div class="pagebuilder-mobile-hidden p-4"></div>')
-        );
+        $html = '<div class="pagebuilder-mobile-hidden pagebuilder-column-group row-full-width-inner '
+            . 'video-overlay tabs-navigation tabs-content tab-header tab-title tab-align-center '
+            . 'bypass-html-filter flex gap-4"></div>';
+
+        $this->assertSame(['flex', 'gap-4'], ClassCandidates::extract($html));
+    }
+
+    public function testExcludesBackslashSlashAndDoubleColonTokens(): void
+    {
+        $html = '{{block class="Magento\\Cms\\Block\\Block"}}'
+            . '{{block class="cms/block"}}'
+            . '<div class="Vendor_Module::Widget text-lg font-semibold"></div>';
+
+        $this->assertSame(['font-semibold', 'text-lg'], ClassCandidates::extract($html));
     }
 
     public function testMergeIsSortedAndDeduplicated(): void

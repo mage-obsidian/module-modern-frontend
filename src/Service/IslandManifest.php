@@ -9,7 +9,12 @@ declare(strict_types=1);
 
 namespace MageObsidian\ModernFrontend\Service;
 
+use Magento\Framework\App\Cache\StateInterface;
+use Magento\Framework\App\Cache\Type\Config as ConfigCache;
+use Magento\Framework\App\Cache\Type\Layout as LayoutCache;
+use Magento\Framework\App\CacheInterface;
 use Magento\Framework\Filesystem\Driver\File;
+use Magento\Framework\ObjectManager\ResetAfterRequestInterface;
 use Magento\Framework\View\Asset\Repository;
 use MageObsidian\ModernFrontend\Api\Data\ConfigInterface;
 use MageObsidian\ModernFrontend\Model\Config\ConfigProvider;
@@ -31,21 +36,43 @@ use Throwable;
  * into versioned URLs with its own resolver — this keeps the service free of a
  * dependency on ViteResolver (which depends on this one).
  */
-class IslandManifest
+class IslandManifest implements ResetAfterRequestInterface
 {
+    public const string CACHE_TAG = 'MAGE_OBSIDIAN_MANIFEST';
+
+    public const string CACHE_KEY_PREFIX = 'MAGE_OBSIDIAN_VITE_MANIFEST_';
+
     private const MANIFEST_FILE = '.vite/manifest.json';
 
-    private bool $loaded = false;
-
-    /** @var array<string, mixed>|null */
-    private ?array $manifest = null;
+    private array $manifests = [];
 
     public function __construct(
         private readonly Repository $assetRepository,
         private readonly ConfigProvider $configProvider,
         private readonly File $fileDriver,
-        private readonly LoggerInterface $logger
+        private readonly LoggerInterface $logger,
+        private readonly ?CacheInterface $cache = null,
+        private readonly ?StateInterface $cacheState = null
     ) {
+    }
+
+    public function getCacheTags(): array
+    {
+        return [
+            ConfigCache::CACHE_TAG,
+            LayoutCache::CACHE_TAG,
+            self::CACHE_TAG,
+        ];
+    }
+
+    public function reset(): void
+    {
+        $this->manifests = [];
+    }
+
+    public function _resetState(): void
+    {
+        $this->reset();
     }
 
     /**
@@ -195,30 +222,101 @@ class IslandManifest
      */
     private function loadManifest(): array
     {
-        if ($this->loaded) {
-            return $this->manifest ?? [];
-        }
-        $this->loaded = true;
-
         if ($this->configProvider->isHmrEnabled()) {
-            return $this->manifest = [];
+            return [];
         }
 
         try {
             $fileId = $this->configProvider->getViteGeneratedPath() . '/' . self::MANIFEST_FILE;
-            $source = $this->assetRepository->createAsset($fileId)->getSourceFile();
-            if (!$this->fileDriver->isExists($source)) {
-                return $this->manifest = [];
+            $source = (string)$this->assetRepository->createAsset($fileId)->getSourceFile();
+            if ($source === '') {
+                return [];
             }
-            $decoded = json_decode($this->fileDriver->fileGetContents($source), true);
 
-            return $this->manifest = is_array($decoded) ? $decoded : [];
+            if (array_key_exists($source, $this->manifests)) {
+                return $this->manifests[$source];
+            }
+
+            if (!$this->fileDriver->isExists($source)) {
+                return $this->manifests[$source] = [];
+            }
+
+            $cacheKey = $this->buildCacheKey($source);
+            $cached = $this->loadFromCache($cacheKey);
+            if ($cached !== null) {
+                return $this->manifests[$source] = $cached;
+            }
+
+            $decoded = json_decode($this->fileDriver->fileGetContents($source), true);
+            $manifest = is_array($decoded) ? $decoded : [];
+            $this->saveToCache($cacheKey, $manifest);
+
+            return $this->manifests[$source] = $manifest;
         } catch (Throwable $e) {
             $this->logger->warning(
                 'MageObsidian: could not read the Vite manifest for island modulepreload: ' . $e->getMessage()
             );
 
-            return $this->manifest = [];
+            return [];
+        }
+    }
+
+    private function buildCacheKey(string $source): string
+    {
+        $mtime = 0;
+        try {
+            $stat = $this->fileDriver->stat($source);
+            if (isset($stat['mtime'])) {
+                $mtime = (int)$stat['mtime'];
+            }
+        } catch (Throwable) {
+        }
+
+        return self::CACHE_KEY_PREFIX . hash('sha256', $source . '|' . $mtime);
+    }
+
+    private function isCacheEnabled(): bool
+    {
+        if ($this->cache === null) {
+            return false;
+        }
+
+        return $this->cacheState === null || $this->cacheState->isEnabled(ConfigCache::TYPE_IDENTIFIER);
+    }
+
+    private function loadFromCache(string $cacheKey): ?array
+    {
+        if (!$this->isCacheEnabled() || $this->cache === null) {
+            return null;
+        }
+
+        try {
+            $raw = (string)$this->cache->load($cacheKey);
+            if ($raw === '') {
+                return null;
+            }
+
+            $decoded = json_decode($raw, true);
+
+            return is_array($decoded) ? $decoded : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private function saveToCache(string $cacheKey, array $manifest): void
+    {
+        if (!$this->isCacheEnabled() || $this->cache === null) {
+            return;
+        }
+
+        try {
+            $this->cache->save(
+                json_encode($manifest, JSON_THROW_ON_ERROR),
+                $cacheKey,
+                $this->getCacheTags()
+            );
+        } catch (Throwable) {
         }
     }
 

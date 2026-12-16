@@ -24,6 +24,8 @@ class DevDiagnostics
 
     public const JS_ENGINE_PACKAGE = 'mage-obsidian';
 
+    public const OXIDE_PACKAGE = '@tailwindcss/oxide';
+
     public const JS_ENGINE_HINT = 'Composer never touches the npm side. Install it: cd vite && pnpm install';
 
     /**
@@ -43,6 +45,8 @@ class DevDiagnostics
     public const PAGE_CACHE_KERNEL = 'Magento\Framework\App\PageCache\Kernel';
 
     public const PAGE_CACHE_IDENTIFIER_INTERFACE = 'Magento\Framework\App\PageCache\IdentifierInterface';
+
+    public const WITHDRAW_INCOMPLETABLE_METHODS_PATH = 'checkout/mage_obsidian/withdraw_incompletable_methods';
 
     public const PAGE_CACHE_VARY_ISSUE_URL = 'https://github.com/magento/magento2/issues/40474';
 
@@ -183,8 +187,12 @@ class DevDiagnostics
      * an author writes after the build, which fails invisibly: the class is in
      * the markup and no rule ever arrives.
      */
-    public function evaluateTailwindBinary(bool $available, string $path, string $version): CheckResult
-    {
+    public function evaluateTailwindBinary(
+        bool $available,
+        string $path,
+        string $version,
+        ?string $oxideVersion = null
+    ): CheckResult {
         if (!$available) {
             return CheckResult::warn(
                 'Tailwind CLI',
@@ -194,9 +202,31 @@ class DevDiagnostics
             );
         }
 
+        $normalizedBinary = ltrim(trim($version), 'vV');
+        $normalizedOxide = $oxideVersion !== null ? ltrim(trim($oxideVersion), 'vV') : '';
+
+        if ($normalizedBinary !== '' && $normalizedOxide !== '' && $normalizedBinary !== $normalizedOxide) {
+            return CheckResult::warn(
+                'Tailwind CLI',
+                sprintf(
+                    'Version mismatch at %s: Tailwind CLI is v%s while %s is v%s.',
+                    $path,
+                    $normalizedBinary,
+                    self::OXIDE_PACKAGE,
+                    $normalizedOxide
+                ),
+                sprintf(
+                    'Install the standalone Tailwind CLI v%s inside the Magento root so CMS delta CSS matches %s v%s.',
+                    $normalizedOxide,
+                    self::OXIDE_PACKAGE,
+                    $normalizedOxide
+                )
+            );
+        }
+
         return CheckResult::ok(
             'Tailwind CLI',
-            sprintf('%s%s.', $path, $version !== '' ? ' (v' . $version . ')' : '')
+            sprintf('%s%s.', $path, $normalizedBinary !== '' ? ' (v' . $normalizedBinary . ')' : '')
         );
     }
 
@@ -498,6 +528,29 @@ class DevDiagnostics
         );
     }
 
+    public function evaluateWithdrawIncompletableMethods(?string $value): CheckResult
+    {
+        if ($value === null || trim($value) !== '0') {
+            return CheckResult::ok(
+                'Checkout payment withdrawal',
+                'Payment methods the storefront cannot complete are withdrawn from checkout.'
+            );
+        }
+
+        return CheckResult::warn(
+            'Checkout payment withdrawal',
+            sprintf(
+                '%s is 0: payment methods the storefront cannot complete stay selectable, so shoppers can '
+                . 'place orders that can never be collected.',
+                self::WITHDRAW_INCOMPLETABLE_METHODS_PATH
+            ),
+            sprintf(
+                'Once every payment adapter is verified, switch it to 1: bin/magento config:set %s 1',
+                self::WITHDRAW_INCOMPLETABLE_METHODS_PATH
+            )
+        );
+    }
+
     public function extractJsEngineRange(?string $manifestJson): ?string
     {
         $manifest = $this->decodeManifest($manifestJson);
@@ -513,6 +566,13 @@ class DevDiagnostics
     }
 
     public function extractJsEngineVersion(?string $manifestJson): ?string
+    {
+        $version = $this->decodeManifest($manifestJson)['version'] ?? null;
+
+        return is_string($version) && $version !== '' ? $version : null;
+    }
+
+    public function extractOxideVersion(?string $manifestJson): ?string
     {
         $version = $this->decodeManifest($manifestJson)['version'] ?? null;
 

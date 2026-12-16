@@ -11,6 +11,7 @@ namespace MageObsidian\ModernFrontend\Plugin\Csp;
 
 use Magento\Framework\App\PageCache\Kernel;
 use Magento\Framework\App\Response\Http;
+use MageObsidian\ModernFrontend\Api\EdgeCacheCapabilitiesInterface;
 use MageObsidian\ModernFrontend\Model\Csp\DynamicPolicySnapshot;
 use MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector;
 
@@ -20,12 +21,17 @@ class KeepPoliciesWithBuiltinPageCache
 
     public function __construct(
         private readonly ObsidianThemeDetector $themeDetector,
-        private readonly DynamicPolicySnapshot $snapshot
+        private readonly DynamicPolicySnapshot $snapshot,
+        private readonly ?EdgeCacheCapabilitiesInterface $edgeCapabilities = null
     ) {
     }
 
     public function beforeProcess(Kernel $subject, Http $response): ?array
     {
+        if ($this->edgeCapabilities?->isEdgeCacheActive() === true) {
+            return null;
+        }
+
         $snapshot = $this->snapshot->capture($this->themeDetector->isActive());
         if ($snapshot !== null) {
             $response->setHeader(self::HEADER, $snapshot, true);

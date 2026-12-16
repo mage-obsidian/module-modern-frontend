@@ -13,14 +13,20 @@
                 type="MageObsidian\ModernFrontend\Service\ModuleList"/>
     <preference for="MageObsidian\ModernFrontend\Api\ThemeListInterface"
                 type="MageObsidian\ModernFrontend\Service\ThemeList"/>
+    <preference for="MageObsidian\ModernFrontend\Api\EdgeCacheCapabilitiesInterface"
+                type="MageObsidian\ModernFrontend\Service\Cache\EdgeCacheCapabilities"/>
     <type name="MageObsidian\ModernFrontend\Service\ModuleList\Loader">
         <arguments>
             <argument name="filesystemDriver" xsi:type="object">Magento\Framework\Filesystem\Driver\File</argument>
+            <argument name="configFileReader" xsi:type="object">Magento\Framework\App\DeploymentConfig\FileReader</argument>
+            <argument name="deploymentConfig" xsi:type="object">Magento\Framework\App\DeploymentConfig</argument>
         </arguments>
     </type>
     <type name="MageObsidian\ModernFrontend\Service\ThemeList\Loader">
         <arguments>
             <argument name="filesystemDriver" xsi:type="object">Magento\Framework\Filesystem\Driver\File</argument>
+            <argument name="configFileReader" xsi:type="object">Magento\Framework\App\DeploymentConfig\FileReader</argument>
+            <argument name="deploymentConfig" xsi:type="object">Magento\Framework\App\DeploymentConfig</argument>
         </arguments>
     </type>
     <type name="MageObsidian\ModernFrontend\Model\SchemaOrg\PageTypeResolver">
@@ -38,11 +44,25 @@
             <argument name="default" xsi:type="string">WebPage</argument>
         </arguments>
     </type>
+    <type name="MageObsidian\ModernFrontend\Model\SchemaOrg\Builder\ProductBuilder">
+        <arguments>
+            <argument name="priceRangeProviders" xsi:type="array">
+                <item name="simple" xsi:type="object">MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRange\SimplePriceRangeProvider</item>
+                <item name="virtual" xsi:type="object">MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRange\SimplePriceRangeProvider</item>
+                <item name="downloadable" xsi:type="object">MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRange\SimplePriceRangeProvider</item>
+                <item name="configurable" xsi:type="object">MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRange\ConfigurablePriceRangeProvider</item>
+                <item name="grouped" xsi:type="object">MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRange\GroupedPriceRangeProvider</item>
+                <item name="bundle" xsi:type="object">MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRange\BundlePriceRangeProvider</item>
+            </argument>
+        </arguments>
+    </type>
 
     <type name="MageObsidian\ModernFrontend\Service\ConfigManager">
         <arguments>
             <argument name="formatter" xsi:type="object">Magento\Framework\App\DeploymentConfig\Writer\PhpFormatter</argument>
             <argument name="filesystemDriver" xsi:type="object">Magento\Framework\Filesystem\Driver\File</argument>
+            <argument name="configFileReader" xsi:type="object">Magento\Framework\App\DeploymentConfig\FileReader</argument>
+            <argument name="deploymentConfig" xsi:type="object">Magento\Framework\App\DeploymentConfig</argument>
         </arguments>
     </type>
 
@@ -92,6 +112,23 @@
             name="validate_file"
             type="MageObsidian\ModernFrontend\Plugin\Deploy\Package\PackageFilePlugin"
         />
+    </type>
+
+    <type name="Magento\Framework\View\Design\FileResolution\Fallback\StaticFile">
+        <plugin
+            name="mageObsidian_isolateGeneratedThemeAssets"
+            type="MageObsidian\ModernFrontend\Plugin\View\Design\FileResolution\Fallback\StaticFilePlugin"
+        />
+    </type>
+
+    <type name="Magento\Framework\View\Asset\ConfigInterface">
+        <plugin name="mageObsidian_skipMinifyHtmlForObsidianThemes"
+                type="MageObsidian\ModernFrontend\Plugin\View\Asset\MinifyHtmlThemePlugin"/>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Plugin\View\Asset\MinifyHtmlThemePlugin">
+        <arguments>
+            <argument name="design" xsi:type="object">Magento\Framework\View\DesignInterface\Proxy</argument>
+        </arguments>
     </type>
 
     <type name="Magento\Deploy\Service\DeployRequireJsConfig">
@@ -153,6 +190,7 @@
     <type name="MageObsidian\ModernFrontend\Plugin\Deploy\Service\DeployViteContentPlugin">
         <arguments>
             <argument name="outputProvider" xsi:type="object">MageObsidian\ModernFrontend\Model\Deploy\ConsoleOutputProvider</argument>
+            <argument name="verifier" xsi:type="object">MageObsidian\ModernFrontend\Model\Deploy\ViteOutputVerifier</argument>
         </arguments>
     </type>
 
@@ -167,6 +205,11 @@
                 type="MageObsidian\ModernFrontend\Service\Dev\CurlHttpProber"/>
 
     <type name="MageObsidian\ModernFrontend\Service\Dev\DevServerProcess">
+        <arguments>
+            <argument name="fileDriver" xsi:type="object">Magento\Framework\Filesystem\Driver\File</argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Service\Dev\ModuleCoverageProvider">
         <arguments>
             <argument name="fileDriver" xsi:type="object">Magento\Framework\Filesystem\Driver\File</argument>
         </arguments>
@@ -222,20 +265,99 @@
             <argument name="ignoredClassPrefixes" xsi:type="array">
                 <item name="pagebuilder" xsi:type="string">pagebuilder-</item>
             </argument>
+            <argument name="sources" xsi:type="array">
+                <item name="pages" xsi:type="object">MageObsidian\ModernFrontend\Service\Cms\Source\PageContentSource</item>
+                <item name="blocks" xsi:type="object">MageObsidian\ModernFrontend\Service\Cms\Source\BlockContentSource</item>
+            </argument>
         </arguments>
     </type>
     <type name="Magento\Csp\Model\BlockCache">
         <plugin name="mageObsidian_scopeBlockCachePolicies"
                 type="MageObsidian\ModernFrontend\Plugin\Csp\ScopeBlockCachePolicies"/>
     </type>
-    <type name="MageObsidian\ModernFrontend\Plugin\Csp\ScopeBlockCachePolicies">
+    <type name="Magento\Framework\Cache\LockGuardedCacheLoader">
+        <plugin name="mageObsidian_unwindBlockCacheFrames"
+                type="MageObsidian\ModernFrontend\Plugin\Csp\ScopeBlockCachePolicies"/>
+    </type>
+    <type name="Magento\Csp\Model\CompositePolicyCollector">
         <arguments>
-            <argument name="cache" xsi:type="object">configured_block_cache</argument>
-            <argument name="serializer" xsi:type="object">Magento\Framework\Serialize\Serializer\Serialize</argument>
+            <argument name="collectors" xsi:type="array">
+                <item name="mage_obsidian_cdn_origins" xsi:type="object" sortOrder="4">MageObsidian\ModernFrontend\Model\Csp\Collector\CdnOriginCollector\Proxy</item>
+            </argument>
         </arguments>
     </type>
     <type name="Magento\Csp\Model\Collector\DynamicCollector">
+        <plugin name="mageObsidian_admitDynamicCspPolicy"
+                type="MageObsidian\ModernFrontend\Plugin\Csp\AdmitDynamicCspPolicy"
+                sortOrder="10"/>
         <plugin name="mageObsidian_recordBlockPolicies"
-                type="MageObsidian\ModernFrontend\Plugin\Csp\RecordBlockPolicies"/>
+                type="MageObsidian\ModernFrontend\Plugin\Csp\RecordBlockPolicies"
+                sortOrder="20"/>
+    </type>
+    <type name="Magento\Framework\Mail\TemplateInterface">
+        <plugin name="mageObsidian_trackEmailRenderContext"
+                type="MageObsidian\ModernFrontend\Plugin\Email\TrackEmailRenderContext"/>
+    </type>
+    <type name="Magento\Email\Model\AbstractTemplate">
+        <plugin name="mageObsidian_trackAbstractEmailRenderContext"
+                type="MageObsidian\ModernFrontend\Plugin\Email\TrackEmailRenderContext"/>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Service\IslandManifest">
+        <arguments>
+            <argument name="cache" xsi:type="object">Magento\Framework\App\CacheInterface</argument>
+            <argument name="cacheState" xsi:type="object">Magento\Framework\App\Cache\StateInterface</argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Model\Image\ImageDimensions">
+        <arguments>
+            <argument name="cache" xsi:type="object">Magento\Framework\App\CacheInterface</argument>
+            <argument name="cacheState" xsi:type="object">Magento\Framework\App\Cache\StateInterface</argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector">
+        <arguments>
+            <argument name="design" xsi:type="object">Magento\Framework\View\DesignInterface\Proxy</argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Service\I18n\LocaleFallbackResolver">
+        <arguments>
+            <argument name="fallbackMap" xsi:type="array">
+                <item name="es_AR" xsi:type="string">es_ES</item>
+                <item name="es_BO" xsi:type="string">es_ES</item>
+                <item name="es_CL" xsi:type="string">es_ES</item>
+                <item name="es_CO" xsi:type="string">es_ES</item>
+                <item name="es_CR" xsi:type="string">es_ES</item>
+                <item name="es_EC" xsi:type="string">es_ES</item>
+                <item name="es_GT" xsi:type="string">es_ES</item>
+                <item name="es_MX" xsi:type="string">es_ES</item>
+                <item name="es_PA" xsi:type="string">es_ES</item>
+                <item name="es_PE" xsi:type="string">es_ES</item>
+                <item name="es_PY" xsi:type="string">es_ES</item>
+                <item name="es_UY" xsi:type="string">es_ES</item>
+                <item name="es_VE" xsi:type="string">es_ES</item>
+                <item name="fr_CA" xsi:type="string">fr_FR</item>
+                <item name="pt_PT" xsi:type="string">pt_BR</item>
+                <item name="en_AU" xsi:type="string">en_US</item>
+                <item name="en_CA" xsi:type="string">en_US</item>
+                <item name="en_GB" xsi:type="string">en_US</item>
+                <item name="en_NZ" xsi:type="string">en_US</item>
+                <item name="de_AT" xsi:type="string">de_DE</item>
+                <item name="de_CH" xsi:type="string">de_DE</item>
+            </argument>
+        </arguments>
+    </type>
+    <type name="Magento\Framework\TranslateInterface">
+        <plugin name="mageObsidian_applyRegionalLocaleFallback"
+                type="MageObsidian\ModernFrontend\Plugin\Translate\ApplyRegionalLocaleFallback"/>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Block\I18nRuntime">
+        <arguments>
+            <argument name="localeFallbackResolver" xsi:type="object">MageObsidian\ModernFrontend\Service\I18n\LocaleFallbackResolver</argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Plugin\Csp\AdmitDynamicCspPolicy">
+        <arguments>
+            <argument name="renderContext" xsi:type="object">MageObsidian\ModernFrontend\Service\RenderContext</argument>
+        </arguments>
     </type>
 </config>

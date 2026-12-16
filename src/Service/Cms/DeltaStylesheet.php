@@ -71,22 +71,15 @@ class DeltaStylesheet
     ) {
     }
 
-    /**
-     * Rebuild the delta for every theme the storefront is configured to use.
-     *
-     * @return array{classes: int, unresolved: string[], bytes: int, themes: int, skipped: bool}
-     */
     public function regenerate(): array
     {
         if (!$this->lockManager->lock(self::LOCK_NAME, self::LOCK_TIMEOUT)) {
-            return $this->state() + ['themes' => 0, 'skipped' => true];
+            return $this->state() + ['themes' => 0, 'failed' => 0, 'skipped' => true];
         }
 
         try {
-            // Read the content once: it is the same for every theme, and it is
-            // the only part of this that touches the database.
             $candidates = $this->exporter->collectCandidates();
-            $totals = ['classes' => 0, 'unresolved' => [], 'bytes' => 0, 'themes' => 0];
+            $totals = ['classes' => 0, 'unresolved' => [], 'bytes' => 0, 'themes' => 0, 'failed' => 0];
 
             foreach ($this->configuredThemes() as $theme) {
                 $result = $this->buildFor($theme, $candidates);
@@ -96,13 +89,16 @@ class DeltaStylesheet
                     array_unique(array_merge($totals['unresolved'], $result['unresolved']))
                 );
                 $totals['themes']++;
+                if ($result['failed'] ?? false) {
+                    $totals['failed']++;
+                }
             }
 
             return $totals + ['skipped' => false];
         } catch (Throwable $e) {
             $this->logger->warning('MageObsidian: could not regenerate the CMS delta stylesheet: ' . $e->getMessage());
 
-            return $this->state() + ['themes' => 0, 'skipped' => true];
+            return $this->state() + ['themes' => 0, 'failed' => 0, 'skipped' => true];
         } finally {
             $this->lockManager->unlock(self::LOCK_NAME);
         }
@@ -175,11 +171,6 @@ class DeltaStylesheet
         return self::MEDIA_PATH . '/' . ($themeKey ?? $this->currentThemeKey()) . '/' . self::FILE;
     }
 
-    /**
-     * @param string[] $candidates
-     *
-     * @return array{classes: int, unresolved: string[], bytes: int, hash: string}
-     */
     private function buildFor(ThemeInterface $theme, array $candidates): array
     {
         $delta = array_values(array_diff($candidates, $this->baseline->read($theme)));
@@ -195,7 +186,7 @@ class DeltaStylesheet
                 ));
             }
 
-            return $this->state($themeKey);
+            return $this->state($themeKey) + ['failed' => true];
         }
 
         $result = [

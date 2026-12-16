@@ -11,10 +11,13 @@ namespace MageObsidian\ModernFrontend\Test\Unit\Framework\Module;
 
 use MageObsidian\ModernFrontend\Api\ConfigManagerInterface;
 use MageObsidian\ModernFrontend\Framework\Module\Manager;
+use Magento\Framework\App\Area;
 use Magento\Framework\Module\ModuleListInterface;
 use Magento\Framework\Module\Output\ConfigInterface as OutputConfigInterface;
+use Magento\Framework\View\Design\Theme\FlyweightFactory;
 use Magento\Framework\View\Design\ThemeInterface;
 use Magento\Framework\View\DesignInterface;
+use LogicException;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -108,6 +111,88 @@ class ManagerTest extends TestCase
         $this->assertTrue($manager->isOutputEnabled(self::MODULE));
     }
 
+    public function testFallsBackToConfigurationDesignThemeWhenDesignThemeHasNotLoadedYet(): void
+    {
+        $configManager = $this->createMock(ConfigManagerInterface::class);
+        $configManager->expects($this->once())
+            ->method('isThemeEnabled')
+            ->with(self::THEME)
+            ->willReturn(true);
+        $configManager->method('isModuleEnabled')->with(self::MODULE)->willReturn(true);
+
+        $unloadedTheme = $this->createStub(ThemeInterface::class);
+        $unloadedTheme->method('getCode')->willReturn('');
+
+        $resolvedTheme = $this->createStub(ThemeInterface::class);
+        $resolvedTheme->method('getCode')->willReturn(self::THEME);
+
+        $themes = $this->createMock(FlyweightFactory::class);
+        $themes->expects($this->once())
+            ->method('create')
+            ->with('7', Area::AREA_FRONTEND)
+            ->willReturn($resolvedTheme);
+
+        $design = $this->createMock(DesignInterface::class);
+        $design->method('getDesignTheme')->willReturn($unloadedTheme);
+        $design->expects($this->once())
+            ->method('getConfigurationDesignTheme')
+            ->with(Area::AREA_FRONTEND)
+            ->willReturn('7');
+
+        $manager = $this->buildManagerWithDesign($configManager, $design, $themes);
+
+        $this->assertTrue($manager->isOutputEnabled(self::MODULE));
+    }
+
+    public function testFallsBackToLegacyConfigurationDesignThemeWhenDesignThemeHasNotLoadedYet(): void
+    {
+        $configManager = $this->createMock(ConfigManagerInterface::class);
+        $configManager->expects($this->once())
+            ->method('isThemeEnabled')
+            ->with('Magento/luma')
+            ->willReturn(false);
+        $configManager->method('isModuleEnabled')->with(self::MODULE)->willReturn(true);
+        $configManager->method('isModuleUniversal')->with(self::MODULE)->willReturn(false);
+
+        $unloadedTheme = $this->createStub(ThemeInterface::class);
+        $unloadedTheme->method('getCode')->willReturn('');
+
+        $resolvedTheme = $this->createStub(ThemeInterface::class);
+        $resolvedTheme->method('getCode')->willReturn('Magento/luma');
+
+        $themes = $this->createMock(FlyweightFactory::class);
+        $themes->method('create')->with('2', Area::AREA_FRONTEND)->willReturn($resolvedTheme);
+
+        $design = $this->createStub(DesignInterface::class);
+        $design->method('getDesignTheme')->willReturn($unloadedTheme);
+        $design->method('getConfigurationDesignTheme')->willReturn('2');
+
+        $manager = $this->buildManagerWithDesign($configManager, $design, $themes);
+
+        $this->assertFalse($manager->isOutputEnabled(self::MODULE));
+    }
+
+    public function testDegradesToLegacyWhenConfiguredFallbackThemeCannotBeLoaded(): void
+    {
+        $configManager = $this->createMock(ConfigManagerInterface::class);
+        $configManager->expects($this->never())->method('isThemeEnabled');
+        $configManager->method('isModuleEnabled')->with(self::MODULE)->willReturn(false);
+
+        $unloadedTheme = $this->createStub(ThemeInterface::class);
+        $unloadedTheme->method('getCode')->willReturn('');
+
+        $themes = $this->createMock(FlyweightFactory::class);
+        $themes->method('create')->willThrowException(new LogicException('missing theme'));
+
+        $design = $this->createStub(DesignInterface::class);
+        $design->method('getDesignTheme')->willReturn($unloadedTheme);
+        $design->method('getConfigurationDesignTheme')->willReturn('999');
+
+        $manager = $this->buildManagerWithDesign($configManager, $design, $themes);
+
+        $this->assertTrue($manager->isOutputEnabled(self::MODULE));
+    }
+
     private function makeManager(
         bool $themeEnabled,
         bool $moduleInContract = false,
@@ -141,6 +226,21 @@ class ManagerTest extends TestCase
         $design = $this->createMock(DesignInterface::class);
         $design->method('getDesignTheme')->willReturn($theme);
 
-        return new Manager($outputConfig, $moduleList, $design, $configManager);
+        return $this->buildManagerWithDesign($configManager, $design, null, $nativeHas);
+    }
+
+    private function buildManagerWithDesign(
+        ConfigManagerInterface $configManager,
+        DesignInterface $design,
+        ?FlyweightFactory $themes = null,
+        bool $nativeHas = true
+    ): Manager {
+        $outputConfig = $this->createMock(OutputConfigInterface::class);
+        $outputConfig->method('isEnabled')->willReturn(false);
+
+        $moduleList = $this->createMock(ModuleListInterface::class);
+        $moduleList->method('has')->willReturn($nativeHas);
+
+        return new Manager($outputConfig, $moduleList, $design, $configManager, [], $themes);
     }
 }

@@ -12,6 +12,8 @@ namespace MageObsidian\ModernFrontend\Service\ThemeList;
 use DOMDocument;
 use Generator;
 use Magento\Framework\App\Area;
+use Magento\Framework\App\DeploymentConfig;
+use Magento\Framework\App\DeploymentConfig\FileReader;
 use Magento\Framework\Component\ComponentRegistrarInterface;
 use Magento\Framework\Config\Dom;
 use Magento\Framework\Config\Dom\ValidationException;
@@ -40,9 +42,21 @@ class Loader extends \MageObsidian\ModernFrontend\Service\ModuleList\Loader
         ParserFactory $parserFactory,
         LoggerInterface $logger,
         protected readonly ThemePackageList $themePackageList,
-        protected readonly ThemeFactory $themeConfigFactory,
+        protected readonly ?ThemeFactory $themeConfigFactory = null,
+        ?FileReader $configFileReader = null,
+        ?DeploymentConfig $deploymentConfig = null,
     ) {
-        parent::__construct($moduleRegistry, $moduleList, $filesystemDriver, $parser, $validationState, $parserFactory, $logger);
+        parent::__construct(
+            $moduleRegistry,
+            $moduleList,
+            $filesystemDriver,
+            $parser,
+            $validationState,
+            $parserFactory,
+            $logger,
+            $configFileReader,
+            $deploymentConfig
+        );
     }
 
     /**
@@ -59,9 +73,9 @@ class Loader extends \MageObsidian\ModernFrontend\Service\ModuleList\Loader
             // logged and skipped rather than aborting the whole contract.
             try {
                 new Dom($contents, $this->validationState, schemaFile: $schemaPath);
-                $data = $this->parser->loadXML($contents)
-                                     ->xmlToArray();
-                $data = $data['config']['_value'];
+                $parsed = $this->parser->loadXML($contents)->xmlToArray();
+                $configNode = is_array($parsed['config'] ?? null) ? $parsed['config'] : [];
+                $data = is_array($configNode['_value'] ?? null) ? $configNode['_value'] : $configNode;
                 $result[$themeCode] = [
                     'code' => $themeCode,
                     'parent_code' => $parentThemeCode,
@@ -82,12 +96,6 @@ class Loader extends \MageObsidian\ModernFrontend\Service\ModuleList\Loader
         return $result;
     }
 
-    /**
-     * Returns theme config data and a path to the mage-obsidian_compatibility.xml file.
-     *
-     * @return Generator
-     * @throws FileSystemException
-     */
     private function getThemeConfigs(): Generator
     {
         foreach ($this->themePackageList->getThemes() as $package) {
@@ -95,8 +103,8 @@ class Loader extends \MageObsidian\ModernFrontend\Service\ModuleList\Loader
                 continue;
             }
             $rootPath = $package->getPath();
-            $filePath = $rootPath . self::XML_FILE_PATH;
-            if (!$this->filesystemDriver->isExists($filePath)) {
+            $filePath = $this->resolveDescriptorPath($rootPath);
+            if ($filePath === null) {
                 continue;
             }
             $themeCode = $package->getVendor() . '/' . $package->getName();
@@ -115,22 +123,26 @@ class Loader extends \MageObsidian\ModernFrontend\Service\ModuleList\Loader
         $contents = $this->filesystemDriver->isExists($themeXml)
             ? (string)$this->filesystemDriver->fileGetContents($themeXml)
             : '';
-        if (!self::isThemeDocument($contents)) {
+        $document = self::parseThemeDocument($contents);
+        if ($document === null) {
             throw new LocalizedException(__(
                 'MageObsidian: the theme "%1" has no readable theme.xml at %2.',
                 $themeCode,
                 $themeXml
             ));
         }
-        $parent = $this->themeConfigFactory->create(['configContent' => $contents])->getParentTheme();
 
-        return $parent === null ? null : implode('/', $parent);
+        $themeNode = $document->getElementsByTagName('theme')->item(0);
+        $parentNode = $themeNode?->getElementsByTagName('parent')->item(0);
+        $parent = $parentNode !== null ? trim((string)$parentNode->nodeValue) : '';
+
+        return $parent === '' ? null : $parent;
     }
 
-    private static function isThemeDocument(string $contents): bool
+    private static function parseThemeDocument(string $contents): ?DOMDocument
     {
         if (trim($contents) === '') {
-            return false;
+            return null;
         }
         $previous = libxml_use_internal_errors(true);
         $document = new DOMDocument();
@@ -138,6 +150,10 @@ class Loader extends \MageObsidian\ModernFrontend\Service\ModuleList\Loader
         libxml_clear_errors();
         libxml_use_internal_errors($previous);
 
-        return $loaded && $document->getElementsByTagName('theme')->length > 0;
+        if (!$loaded || $document->getElementsByTagName('theme')->length === 0) {
+            return null;
+        }
+
+        return $document;
     }
 }

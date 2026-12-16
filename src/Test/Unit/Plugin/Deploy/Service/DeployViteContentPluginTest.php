@@ -14,10 +14,13 @@ use Magento\Deploy\Package\LocaleResolver;
 use Magento\Deploy\Package\PackageFactory;
 use Magento\Deploy\Service\DeployStaticContent;
 use Magento\Framework\App\Filesystem\DirectoryList;
+use Magento\Framework\Exception\LocalizedException;
+use Magento\Framework\Phrase;
 use MageObsidian\ModernFrontend\Api\ConfigManagerInterface;
 use MageObsidian\ModernFrontend\Model\Deploy\DeployTargets;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteBuildPreflight;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteBuildRunner;
+use MageObsidian\ModernFrontend\Model\Deploy\ViteOutputVerifier;
 use MageObsidian\ModernFrontend\Plugin\Deploy\Service\DeployViteContentPlugin;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -77,6 +80,33 @@ class DeployViteContentPluginTest extends TestCase
         $this->deploy([]);
 
         $this->assertStringContainsString(DeployViteContentPlugin::SKIP_BUILD_ENV_VAR, $this->output->fetch());
+    }
+
+    public function testSkipVariableRunsViteOutputVerifierAndPassesWhenPrebuiltAssetsAreValid(): void
+    {
+        putenv(DeployViteContentPlugin::SKIP_BUILD_ENV_VAR . '=1');
+        $verifier = $this->createMock(ViteOutputVerifier::class);
+        $verifier->expects($this->once())->method('assertValidPrebuilt');
+        $this->runner->expects($this->never())->method('build');
+
+        $this->deploy([], $verifier);
+
+        $this->assertStringContainsString(DeployViteContentPlugin::SKIP_BUILD_ENV_VAR, $this->output->fetch());
+    }
+
+    public function testSkipVariableFailsFastWhenViteOutputVerifierDetectsBrokenPrebuiltTheme(): void
+    {
+        putenv(DeployViteContentPlugin::SKIP_BUILD_ENV_VAR . '=1');
+        $verifier = $this->createMock(ViteOutputVerifier::class);
+        $verifier->expects($this->once())
+            ->method('assertValidPrebuilt')
+            ->willThrowException(new LocalizedException(new Phrase('Acme/shop (.vite/manifest.json)')));
+        $this->runner->expects($this->never())->method('build');
+
+        $this->expectException(LocalizedException::class);
+        $this->expectExceptionMessage('Acme/shop');
+
+        $this->deploy([], $verifier);
     }
 
     public function testAFalseSkipVariableStillBuilds(): void
@@ -176,7 +206,7 @@ class DeployViteContentPluginTest extends TestCase
         $this->assertStringContainsString('nothing to build', $directOutput->fetch());
     }
 
-    private function deploy(array $overrides): void
+    private function deploy(array $overrides, ?ViteOutputVerifier $verifier = null): void
     {
         $options = $overrides + [
             DeployStaticOptions::NO_JAVASCRIPT => false,
@@ -195,7 +225,8 @@ class DeployViteContentPluginTest extends TestCase
             $this->preflight,
             $directoryList,
             null,
-            $this->outputProvider()
+            $this->outputProvider(),
+            $verifier
         );
 
         $plugin->beforeDeploy($this->createStub(DeployStaticContent::class), $options);

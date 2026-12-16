@@ -45,6 +45,17 @@ const ALLOWED_MISMATCH = '[data-allow-mismatch]';
 // in production mode, so that one is false even on a developer-mode storefront.
 declare const __MAGE_OBSIDIAN_DEV__: boolean;
 
+function isDevRuntime(): boolean {
+    if (typeof __MAGE_OBSIDIAN_DEV__ === 'boolean') {
+        return __MAGE_OBSIDIAN_DEV__;
+    }
+    return Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+}
+
+function normalizeSpecifierKey(specifier: string): string {
+    return specifier.replace(/(?:\.min)?\.js$/, '');
+}
+
 function observeOnce(element: HTMLElement, onVisible: () => void): void {
     const observer = new IntersectionObserver((entries) => {
         for (const entry of entries) {
@@ -139,15 +150,19 @@ async function start(): Promise<void> {
             import('MageObsidian_ModernFrontend::js/safe-html'),
         ]);
 
+    const devMode = isDevRuntime();
+
     hydrateAll(markers, {
-        resolveComponent: (name: string) => islandComponents[name],
+        dev: devMode,
+        resolveComponent: (name: string) =>
+            islandComponents[normalizeSpecifierKey(name)] ?? islandComponents[name],
         createApp: (component: unknown, props: Record<string, unknown>, hydrate: boolean) =>
             (hydrate ? createSSRApp : createApp)(component as Parameters<typeof createApp>[0], props),
         clearContainer: (element: HTMLElement) => {
             element.innerHTML = '';
         },
-        snapshot: __MAGE_OBSIDIAN_DEV__ ? takeSnapshot : undefined,
-        onMounted: __MAGE_OBSIDIAN_DEV__ ? inspect : undefined,
+        snapshot: devMode ? takeSnapshot : undefined,
+        onMounted: devMode ? inspect : undefined,
         announce,
         // The engine's minimal `AppLike` only declares `mount`; the real object
         // is a full Vue app, so widen the param to call `use` for plugin wiring.
@@ -173,3 +188,10 @@ if (document.readyState === 'loading') {
 } else {
     void start();
 }
+
+export {
+    mountIslands,
+    swapRegion,
+    createFragmentStyleAdopter,
+    adoptFragmentStyles,
+} from 'MageObsidian_ModernFrontend::js/fragments';

@@ -13,6 +13,8 @@ use InvalidArgumentException;
 use Magento\Framework\App\Request\Http;
 use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Locale\ResolverInterface as LocaleResolver;
+use Magento\Framework\UrlInterface;
+use Magento\Framework\View\Asset\File as AssetFile;
 use Magento\Framework\View\Asset\Repository;
 use MageObsidian\ModernFrontend\Model\Config\ConfigProvider;
 use MageObsidian\ModernFrontend\Service\Csp\PaymentPages;
@@ -630,5 +632,133 @@ class ViteResolverTest extends TestCase
         $this->assertSame($svg, trim($svg));
         $this->assertDoesNotMatchRegularExpression('/>\s+</', $svg);
         $this->assertStringContainsString('class="h-5 w-5"', $svg);
+    }
+
+    public function testPreservesUseHrefWhenBaseStaticUrlSharesTheBaseUrlOrigin(): void
+    {
+        $resolver = $this->buildCdnAwareResolver(
+            'https://shop.example.com/',
+            'https://shop.example.com/static/',
+            'https://shop.example.com/static/version123/frontend/Theme/en_US/'
+        );
+
+        $this->assertFalse($resolver->isStaticCrossOrigin());
+        $this->assertSame(
+            'https://shop.example.com/static/version123/frontend/Theme/en_US/'
+                . 'MageObsidian_ModernFrontend::assets/@heroicons/',
+            $resolver->getIconBaseUrl()
+        );
+
+        $svg = $resolver->getHeroIcon('check', 'outline', '24');
+        $this->assertStringContainsString('<use href="https://shop.example.com/static/version123/', $svg);
+        $this->assertStringContainsString('24/outline/check.svg#icon"></use>', $svg);
+    }
+
+    public function testInlinesSvgAndExposesSameOriginBaseWhenBaseStaticUrlIsCrossOrigin(): void
+    {
+        $resolver = $this->buildCdnAwareResolver(
+            'https://shop.example.com/',
+            'https://cdn.example.com/static/',
+            'https://cdn.example.com/static/version123/frontend/Theme/en_US/'
+        );
+
+        $this->assertTrue($resolver->isStaticCrossOrigin());
+        $this->assertSame(
+            'https://shop.example.com/static/version123/frontend/Theme/en_US/'
+                . 'MageObsidian_ModernFrontend::assets/@heroicons/',
+            $resolver->getIconBaseUrl()
+        );
+        $this->assertSame($resolver->getSameOriginIconBaseUrl(), $resolver->getIconBaseUrl());
+
+        $svg = $resolver->getHeroIcon('check', 'outline', '24', 'h-5 w-5');
+        $this->assertStringNotContainsString('<use ', $svg);
+        $this->assertStringNotContainsString('cdn.example.com', $svg);
+        $this->assertStringContainsString('<path ', $svg);
+        $this->assertStringContainsString('d="m4.5 12.75 6 6 9-13.5"', $svg);
+        $this->assertStringContainsString('class="h-5 w-5"', $svg);
+        $this->assertDoesNotMatchRegularExpression('/>\s+</', $svg);
+    }
+
+    public function testSanitizesCustomThemeSvgWhenInliningUnderCrossOriginCdn(): void
+    {
+        $tmpDir = dirname(__DIR__, 6) . '/.claude-tmp';
+        if (!is_dir($tmpDir)) {
+            mkdir($tmpDir, 0775, true);
+        }
+        $customSvg = $tmpDir . '/custom-icon-' . uniqid('', true) . '.svg';
+        file_put_contents(
+            $customSvg,
+            '<svg id="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+            . '<script>alert(1)</script>'
+            . '<path d="M1 1h10" onclick="alert(2)"/>'
+            . '</svg>'
+        );
+
+        try {
+            $asset = $this->createStub(AssetFile::class);
+            $asset->method('getSourceFile')->willReturn($customSvg);
+
+            $resolver = $this->buildCdnAwareResolver(
+                'https://shop.example.com/',
+                'https://d111111abcdef8.cloudfront.net/',
+                'https://d111111abcdef8.cloudfront.net/version123/frontend/Theme/en_US/',
+                $asset
+            );
+
+            $svg = $resolver->getHeroIcon('check', 'solid', '24');
+            $this->assertStringNotContainsString('<script', $svg);
+            $this->assertStringNotContainsString('onclick', $svg);
+            $this->assertStringContainsString('<path d="M1 1h10"/>', $svg);
+        } finally {
+            if (is_file($customSvg)) {
+                unlink($customSvg);
+            }
+        }
+    }
+
+    private function buildCdnAwareResolver(
+        string $baseWebUrl,
+        string $baseStaticUrl,
+        string $assetUrlPrefix,
+        ?AssetFile $customAsset = null
+    ): ViteResolver {
+        $repository = $this->createStub(Repository::class);
+        $repository->method('getUrlWithParams')
+            ->willReturnCallback(static fn (string $fileId): string => $assetUrlPrefix . $fileId);
+        if ($customAsset !== null) {
+            $repository->method('createAsset')->willReturn($customAsset);
+        }
+
+        $request = $this->createStub(Http::class);
+        $request->method('isSecure')->willReturn(true);
+        $request->method('getFullActionName')->willReturn('catalog_category_view');
+
+        $configProvider = $this->createStub(ConfigProvider::class);
+        $configProvider->method('getViteGeneratedPath')->willReturn('vite_generated');
+        $configProvider->method('isIslandPreloadEnabled')->willReturn(true);
+
+        $locale = $this->createStub(LocaleResolver::class);
+        $locale->method('getLocale')->willReturn('en_US');
+
+        $urlBuilder = $this->createStub(UrlInterface::class);
+        $urlBuilder->method('getBaseUrl')->willReturnCallback(
+            static fn (array $params = []): string => match ($params['_type'] ?? null) {
+                UrlInterface::URL_TYPE_WEB => $baseWebUrl,
+                UrlInterface::URL_TYPE_STATIC => $baseStaticUrl,
+                default => $baseWebUrl,
+            }
+        );
+
+        return new ViteResolver(
+            $repository,
+            $request,
+            $configProvider,
+            $locale,
+            $this->eagerIslandRegistry,
+            $this->createStub(IslandManifest::class),
+            $this->paymentPages(self::PAYMENT_ACTION),
+            $this->logger,
+            $urlBuilder
+        );
     }
 }

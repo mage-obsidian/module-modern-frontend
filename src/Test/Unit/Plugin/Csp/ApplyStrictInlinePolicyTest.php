@@ -15,6 +15,8 @@ use Magento\Csp\Model\Policy\FlagPolicy;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\Request\Http;
 use MageObsidian\ModernFrontend\Plugin\Csp\ApplyStrictInlinePolicy;
+use MageObsidian\ModernFrontend\Service\Csp\CspHandleReader;
+use MageObsidian\ModernFrontend\Service\RenderContext;
 use MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -155,12 +157,55 @@ class ApplyStrictInlinePolicyTest extends TestCase
         $this->assertSame($scripts, $this->policy($result, 'script-src'));
     }
 
+    public function testConsumesCspHandlesFromCompatibilityConfigAndRecordedLayoutHandles(): void
+    {
+        $reader = $this->createStub(CspHandleReader::class);
+        $reader->method('getHandles')->willReturn(['paypal_express_review', 'custom_payment_handle']);
+
+        $directMatch = $this->collect(
+            true,
+            'paypal_express_review',
+            [$this->fetch('style-src', inline: false), $this->fetch('script-src', inline: true)],
+            [],
+            [],
+            $reader
+        );
+        $this->assertTrue($this->policy($directMatch, 'style-src')->isInlineAllowed());
+        $this->assertFalse($this->policy($directMatch, 'script-src')->isInlineAllowed());
+
+        $context = new RenderContext();
+        $context->recordHandles(['default', 'custom_payment_handle']);
+        $layoutHandleMatch = $this->collect(
+            true,
+            'some_custom_action',
+            [$this->fetch('style-src', inline: false)],
+            [],
+            [],
+            $reader,
+            $context
+        );
+        $this->assertTrue($this->policy($layoutHandleMatch, 'style-src')->isInlineAllowed());
+
+        $nonMatching = $this->collect(
+            true,
+            'catalog_product_view',
+            [$this->fetch('style-src', inline: true)],
+            [],
+            [],
+            $reader,
+            new RenderContext()
+        );
+        $this->assertFalse($this->policy($nonMatching, 'style-src')->isInlineAllowed());
+    }
+
     private function collect(
         bool $obsidianTheme,
         string $page,
         array $policies,
         array $config = [],
-        array $inlineStylePages = []
+        array $inlineStylePages = [],
+        ?CspHandleReader $cspHandles = null,
+        ?RenderContext $renderContext = null
     ): array {
         $detector = $this->createStub(ObsidianThemeDetector::class);
         $detector->method('isActive')->willReturn($obsidianTheme);
@@ -169,8 +214,14 @@ class ApplyStrictInlinePolicyTest extends TestCase
         $scopeConfig = $this->createStub(ScopeConfigInterface::class);
         $scopeConfig->method('getValue')->willReturnCallback(static fn (string $path) => $config[$path] ?? null);
 
-        return (new ApplyStrictInlinePolicy($detector, $request, $scopeConfig, $inlineStylePages))
-            ->afterCollect($this->createStub(ConfigCollector::class), $policies);
+        return (new ApplyStrictInlinePolicy(
+            $detector,
+            $request,
+            $scopeConfig,
+            $inlineStylePages,
+            $cspHandles,
+            $renderContext
+        ))->afterCollect($this->createStub(ConfigCollector::class), $policies);
     }
 
     private function fetch(string $id, bool $inline): FetchPolicy

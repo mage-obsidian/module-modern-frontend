@@ -9,8 +9,17 @@ declare(strict_types=1);
 
 namespace MageObsidian\ModernFrontend\Test\Unit\Service;
 
+use Magento\Framework\App\Cache\StateInterface;
+use Magento\Framework\App\Cache\Type\Config as ConfigCache;
+use Magento\Framework\App\Cache\Type\Layout as LayoutCache;
+use Magento\Framework\App\CacheInterface;
+use Magento\Framework\Filesystem\Driver\File;
+use Magento\Framework\View\Asset\File as AssetFile;
+use Magento\Framework\View\Asset\Repository;
+use MageObsidian\ModernFrontend\Model\Config\ConfigProvider;
 use MageObsidian\ModernFrontend\Service\IslandManifest;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 
 /**
  * Exercises the pure transitive-closure logic of {@see IslandManifest::collectPreloadFiles()}.
@@ -187,5 +196,69 @@ class IslandManifestTest extends TestCase
             ['Theme/components/home/Hero.js' => 'sha384-hero', 'lib/pinia.js' => 'sha384-pinia'],
             $map
         );
+    }
+
+    public function testCachesDecodedManifestWithMagentoCacheTagsAndServesFromCacheAfterReset(): void
+    {
+        $sourcePath = '/magento/app/design/frontend/Vendor/theme/web/generated/.vite/manifest.json';
+        $manifestPayload = json_encode([
+            'Hero.vue' => [
+                'file' => 'Theme/components/home/Hero.js',
+                'integrity' => 'sha384-hero',
+                'imports' => [],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $asset = $this->createStub(AssetFile::class);
+        $asset->method('getSourceFile')->willReturn($sourcePath);
+        $repository = $this->createStub(Repository::class);
+        $repository->method('createAsset')->willReturn($asset);
+
+        $configProvider = $this->createStub(ConfigProvider::class);
+        $configProvider->method('isHmrEnabled')->willReturn(false);
+        $configProvider->method('getViteGeneratedPath')->willReturn('generated');
+
+        $driver = $this->createMock(File::class);
+        $driver->method('isExists')->with($sourcePath)->willReturn(true);
+        $driver->method('stat')->with($sourcePath)->willReturn(['mtime' => 1700000000]);
+        $driver->expects($this->once())->method('fileGetContents')->with($sourcePath)->willReturn($manifestPayload);
+
+        $storage = [];
+        $savedTags = [];
+        $cache = $this->createStub(CacheInterface::class);
+        $cache->method('load')->willReturnCallback(
+            static function (string $key) use (&$storage) {
+                return $storage[$key] ?? false;
+            }
+        );
+        $cache->method('save')->willReturnCallback(
+            static function ($data, string $key, array $tags = []) use (&$storage, &$savedTags): bool {
+                $storage[$key] = $data;
+                $savedTags = $tags;
+                return true;
+            }
+        );
+
+        $cacheState = $this->createStub(StateInterface::class);
+        $cacheState->method('isEnabled')
+            ->willReturnCallback(static fn (string $type): bool => $type === ConfigCache::TYPE_IDENTIFIER);
+
+        $service = new IslandManifest(
+            $repository,
+            $configProvider,
+            $driver,
+            $this->createStub(LoggerInterface::class),
+            $cache,
+            $cacheState
+        );
+
+        $this->assertSame(['home/Hero'], $service->getBuiltComponents());
+        $this->assertSame(
+            [ConfigCache::CACHE_TAG, LayoutCache::CACHE_TAG, IslandManifest::CACHE_TAG],
+            $savedTags
+        );
+
+        $service->_resetState();
+        $this->assertSame(['Theme/components/home/Hero.js' => 'sha384-hero'], $service->getIntegrityMap());
     }
 }

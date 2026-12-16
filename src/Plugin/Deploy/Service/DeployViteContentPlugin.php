@@ -12,13 +12,17 @@ namespace MageObsidian\ModernFrontend\Plugin\Deploy\Service;
 use Magento\Deploy\Console\DeployStaticOptions;
 use Magento\Deploy\Service\DeployStaticContent;
 use Magento\Framework\App\Filesystem\DirectoryList;
+use Magento\Framework\Exception\FileSystemException;
 use Magento\Framework\Exception\LocalizedException;
 use MageObsidian\ModernFrontend\Api\ConfigManagerInterface;
 use MageObsidian\ModernFrontend\Model\Deploy\ConsoleOutputProvider;
 use MageObsidian\ModernFrontend\Model\Deploy\DeployTargets;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteBuildPreflight;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteBuildRunner;
+use MageObsidian\ModernFrontend\Model\Deploy\ViteOutputVerifier;
+use MageObsidian\ModernFrontend\Service\ConfigManager;
 use Symfony\Component\Console\Output\OutputInterface;
+use Throwable;
 
 /**
  * Drives the Vite build before Magento materializes static content.
@@ -44,7 +48,8 @@ class DeployViteContentPlugin
         private readonly ViteBuildPreflight $preflight,
         private readonly DirectoryList $directoryList,
         private readonly ?OutputInterface $output = null,
-        ?ConsoleOutputProvider $outputProvider = null
+        ?ConsoleOutputProvider $outputProvider = null,
+        private readonly ?ViteOutputVerifier $verifier = null
     ) {
         $this->outputProvider = $outputProvider ?? new ConsoleOutputProvider();
     }
@@ -63,9 +68,18 @@ class DeployViteContentPlugin
             return [$options];
         }
 
-        $contractThemes = $this->configManager->generate()['themes'] ?? [];
+        $skipBuild = self::isBuildSkipped(getenv(self::SKIP_BUILD_ENV_VAR));
+        try {
+            $contractThemes = $this->configManager->generate()['themes'] ?? [];
+        } catch (FileSystemException $e) {
+            if (!$skipBuild || !$this->hasValidExistingContract()) {
+                throw $e;
+            }
+            $contractThemes = $this->configManager->get()['themes'] ?? [];
+        }
 
-        if (self::isBuildSkipped(getenv(self::SKIP_BUILD_ENV_VAR))) {
+        if ($skipBuild) {
+            $this->verifier?->assertValidPrebuilt();
             $this->resolveOutput()->writeln(sprintf(
                 '<comment>%s is set: the Vite build is skipped. The frontend contract was regenerated.</comment>',
                 self::SKIP_BUILD_ENV_VAR
@@ -123,5 +137,24 @@ class DeployViteContentPlugin
             }
         }
         return false;
+    }
+
+    private function hasValidExistingContract(): bool
+    {
+        if ($this->configManager instanceof ConfigManager) {
+            return $this->configManager->hasValidConfig();
+        }
+
+        try {
+            if (!$this->configManager->hasConfig()) {
+                return false;
+            }
+            $contract = $this->configManager->get();
+            return is_string($contract['schema_version'] ?? null)
+                && $contract['schema_version'] !== ''
+                && is_array($contract['themes'] ?? null);
+        } catch (Throwable) {
+            return false;
+        }
     }
 }

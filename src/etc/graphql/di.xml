@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!--
+ This file is part of the MageObsidian - ModernFrontend project.
+
+ SPDX-FileCopyrightText: 2026 Jeanmarcos Juarez
+ SPDX-License-Identifier: MIT
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
+    <type name="Magento\Framework\App\FrontControllerInterface">
+        <plugin name="mageObsidian_requireJsonContentType"
+                type="MageObsidian\ModernFrontend\Plugin\GraphQl\RequireJsonContentType"
+                sortOrder="100"/>
+    </type>
+</config>

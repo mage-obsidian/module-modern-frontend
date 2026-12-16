@@ -12,6 +12,7 @@ namespace MageObsidian\ModernFrontend\Test\Unit\Plugin\View\Result;
 use MageObsidian\ModernFrontend\Api\ConfigManagerInterface;
 use MageObsidian\ModernFrontend\Plugin\View\Result\AsyncCssThemePlugin;
 use MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector;
+use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\ResponseInterface;
 use Magento\Framework\App\State;
 use Magento\Framework\View\Design\Theme\FlyweightFactory;
@@ -112,7 +113,8 @@ class AsyncCssThemePluginTest extends TestCase
                 $configManager,
                 $logger ?? $this->createMock(LoggerInterface::class),
                 $this->createMock(State::class),
-                $this->createMock(FlyweightFactory::class)
+                $this->createMock(FlyweightFactory::class),
+                $this->createMock(ScopeConfigInterface::class)
             )
         );
     }

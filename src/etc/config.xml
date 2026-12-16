@@ -8,6 +8,14 @@
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="urn:magento:module:Magento_Store:etc/config.xsd">
     <default>
+        <dev>
+            <js>
+                <minify_exclude>
+                    <mage_obsidian_web_generated>web/generated/</mage_obsidian_web_generated>
+                    <mage_obsidian_generated>(?:^|/)generated/</mage_obsidian_generated>
+                </minify_exclude>
+            </js>
+        </dev>
         <mage_obsidian>
             <hmr>
                 <enabled>0</enabled>

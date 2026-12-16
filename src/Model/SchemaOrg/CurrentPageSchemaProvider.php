@@ -383,10 +383,19 @@ class CurrentPageSchemaProvider
     private function extractProductData(ProductInterface $product, Store $store, string $id): array
     {
         $storeId = (int)$store->getId();
-        [$lowPrice, $highPrice] = $this->resolvePriceRange($product);
+        $typeId = (string)$product->getTypeId();
+        $priceVisible = $this->isPriceVisible($product);
+        $delegatedToProvider = $priceVisible && $this->productBuilder->hasPriceRangeProvider($typeId);
 
-        return [
+        [$lowPrice, $highPrice] = (!$priceVisible || $delegatedToProvider)
+            ? [null, null]
+            : $this->resolvePriceRange($product);
+
+        $data = [
             '@id' => $id,
+            'type_id' => $typeId,
+            'product' => $product,
+            'priceVisible' => $priceVisible,
             'name' => (string)$product->getName(),
             'url' => method_exists($product, 'getProductUrl') ? (string)$product->getProductUrl() : null,
             'sku' => (string)$product->getSku(),
@@ -395,12 +404,6 @@ class CurrentPageSchemaProvider
             'brand' => $this->resolveAttributeValue($product, SchemaOrgConfig::PRODUCT_BRAND_ATTRIBUTE, $storeId),
             'gtin' => $this->resolveAttributeValue($product, SchemaOrgConfig::PRODUCT_GTIN_ATTRIBUTE, $storeId),
             'mpn' => $this->resolveAttributeValue($product, SchemaOrgConfig::PRODUCT_MPN_ATTRIBUTE, $storeId),
-            'price' => $this->resolvePrice($product, $lowPrice),
-            'lowPrice' => $lowPrice,
-            'highPrice' => $highPrice,
-            'offerCount' => $lowPrice !== null && $highPrice !== null && $lowPrice !== $highPrice
-                ? $this->resolveOfferCount($product)
-                : null,
             'priceCurrency' => $store->getCurrentCurrencyCode(),
             'priceValidUntil' => $this->resolvePriceValidUntil($product, $storeId),
             'itemCondition' => $this->config->getString(SchemaOrgConfig::PRODUCT_CONDITION, $storeId),
@@ -408,6 +411,17 @@ class CurrentPageSchemaProvider
                 ? 'InStock'
                 : 'OutOfStock',
         ];
+
+        if ($priceVisible && !$delegatedToProvider) {
+            $data['price'] = $this->resolvePrice($product, $lowPrice);
+            $data['lowPrice'] = $lowPrice;
+            $data['highPrice'] = $highPrice;
+            $data['offerCount'] = $lowPrice !== null && $highPrice !== null && $lowPrice !== $highPrice
+                ? $this->resolveOfferCount($product)
+                : null;
+        }
+
+        return $data;
     }
 
     private function resolveDescription(ProductInterface $product): ?string
@@ -417,11 +431,52 @@ class CurrentPageSchemaProvider
             return null;
         }
 
-        // schema.org description is plain text; strip markup and collapse whitespace.
-        $decoded = strip_tags(html_entity_decode($raw, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
-        $text = trim(preg_replace('/\s+/', ' ', $decoded) ?? '');
+        $text = HtmlTextExtractor::extract($raw);
 
         return $text !== '' ? $text : null;
+    }
+
+    private function isPriceVisible(ProductInterface $product): bool
+    {
+        if (method_exists($product, 'getData') && $product->getData('can_show_price') === false) {
+            return false;
+        }
+
+        if (method_exists($product, 'getCanShowPrice') && $product->getCanShowPrice() === false) {
+            return false;
+        }
+
+        if ($this->isMsrpPriceHidden($product)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function isMsrpPriceHidden(ProductInterface $product): bool
+    {
+        if (!method_exists($product, 'getPriceInfo')) {
+            return false;
+        }
+
+        try {
+            $priceInfo = $product->getPriceInfo();
+            if (!is_object($priceInfo) || !method_exists($priceInfo, 'getPrice')) {
+                return false;
+            }
+            $msrpPrice = $priceInfo->getPrice('msrp_price');
+            if (!is_object($msrpPrice) || !method_exists($msrpPrice, 'canApplyMsrp')) {
+                return false;
+            }
+            if (!$msrpPrice->canApplyMsrp($product)) {
+                return false;
+            }
+
+            return !method_exists($msrpPrice, 'isMinimalPriceLessMsrp')
+                || (bool)$msrpPrice->isMinimalPriceLessMsrp($product);
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     private function resolveAttributeValue(ProductInterface $product, string $configPath, int $storeId): ?string
@@ -507,8 +562,13 @@ class CurrentPageSchemaProvider
         if ($price === null) {
             $price = $product->getPrice();
         }
+        if ($price === null) {
+            return null;
+        }
 
-        return $price === null ? null : (float)$this->priceCurrency->convert((float)$price);
+        $converted = (float)$this->priceCurrency->convert((float)$price);
+
+        return $converted > 0.0 ? $converted : null;
     }
 
     /**

@@ -12,6 +12,7 @@ namespace MageObsidian\ModernFrontend\Test\Unit\Plugin\Csp;
 use Laminas\Http\Header\GenericHeader;
 use Magento\Framework\App\PageCache\Kernel;
 use Magento\Framework\App\Response\Http;
+use MageObsidian\ModernFrontend\Api\EdgeCacheCapabilitiesInterface;
 use MageObsidian\ModernFrontend\Model\Csp\DynamicPolicySnapshot;
 use MageObsidian\ModernFrontend\Plugin\Csp\KeepPoliciesWithBuiltinPageCache;
 use MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector;
@@ -118,6 +119,23 @@ class KeepPoliciesWithBuiltinPageCacheTest extends TestCase
 
         (new KeepPoliciesWithBuiltinPageCache($themeDetector, $snapshot))
             ->afterLoad($this->createStub(Kernel::class), $this->responseCarrying('c25hcHNob3Q='));
+    }
+
+    public function testSkipsBuiltinSnapshotCaptureWhenExternalEdgeCacheIsActive(): void
+    {
+        $snapshot = $this->createMock(DynamicPolicySnapshot::class);
+        $snapshot->expects($this->never())->method('capture');
+        $response = $this->createMock(Http::class);
+        $response->expects($this->never())->method('setHeader');
+
+        $edge = $this->createStub(EdgeCacheCapabilitiesInterface::class);
+        $edge->method('isEdgeCacheActive')->willReturn(true);
+
+        $themeDetector = $this->createStub(ObsidianThemeDetector::class);
+        $themeDetector->method('isActive')->willReturn(true);
+
+        $plugin = new KeepPoliciesWithBuiltinPageCache($themeDetector, $snapshot, $edge);
+        $this->assertNull($plugin->beforeProcess($this->createStub(Kernel::class), $response));
     }
 
     private function responseCarrying(string $value): Http

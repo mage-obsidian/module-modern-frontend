@@ -16,15 +16,37 @@ const URL_CHECKOUT = "/customer/section/load/?sections=obsidian-checkout&force_n
 const PAYLOAD = { "obsidian-checkout": { quote: { subtotal: "$38.00" } } };
 
 const BLOCK = 'script[type="application/json"][data-mage-obsidian-config="section-prefetch-config"]';
+const SITE_BLOCK = "#mage-obsidian-site-config";
 
-function documentWith(text) {
-    return { querySelector: (selector) => (selector === BLOCK && text !== undefined ? { textContent: text } : null) };
+function documentWith(text, { cookie = "private_content_version=v1", siteConfig } = {}) {
+    const siteNode = siteConfig === undefined ? null : { textContent: JSON.stringify(siteConfig) };
+    return {
+        cookie,
+        getElementById: (id) => (id === "mage-obsidian-site-config" ? siteNode : null),
+        querySelector: (selector) => {
+            if (selector === BLOCK && text !== undefined) {
+                return { textContent: text };
+            }
+            if (selector === SITE_BLOCK) {
+                return siteNode;
+            }
+            return null;
+        },
+    };
 }
 
-function run({ config, text = config === undefined ? undefined : JSON.stringify(config), response = { ok: true, json: async () => PAYLOAD } } = {}) {
+function run({
+    config,
+    text = config === undefined ? undefined : JSON.stringify(config),
+    cookie = "private_content_version=v1",
+    siteConfig,
+    decorators,
+    response = { ok: true, json: async () => PAYLOAD },
+} = {}) {
     const calls = [];
     const scope = {
-        document: documentWith(text),
+        document: documentWith(text, { cookie, siteConfig }),
+        ...(decorators ? { __MAGE_OBSIDIAN_REQUEST_DECORATORS__: decorators } : {}),
         fetch: (url, options) => {
             calls.push({ url, options });
 
@@ -113,5 +135,50 @@ describe("section-prefetch.head.js", () => {
 
         expect(calls).toEqual([]);
         expect(scope.__MAGE_OBSIDIAN_SECTION_PREFETCH__).toBeUndefined();
+    });
+
+    it("skips prefetch when private_content_version cookie is absent and requiredSections is empty", () => {
+        const { calls, scope } = run({
+            config: { url: URL_CHECKOUT, sections: ["cart"] },
+            cookie: "form_key=abc",
+        });
+
+        expect(calls).toEqual([]);
+        expect(scope.__MAGE_OBSIDIAN_SECTION_PREFETCH__).toBeUndefined();
+    });
+
+    it("fetches only requiredSections when private_content_version cookie is absent", async () => {
+        const { calls, scope } = run({
+            config: {
+                url: "/customer/section/load/?sections=cart,obsidian-checkout&force_new_section_timestamp=true",
+                sections: ["cart", "obsidian-checkout"],
+                requiredSections: ["obsidian-checkout"],
+            },
+            cookie: "",
+        });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].url).toBe(URL_CHECKOUT);
+        await expect(takeSectionPrefetch(["obsidian-checkout"], scope)).resolves.toEqual(PAYLOAD);
+    });
+
+    it("resolves relative or root paths against store baseUrl and runs request decorators", () => {
+        const { calls } = run({
+            config: { url: URL_CHECKOUT, sections: ["obsidian-checkout"] },
+            siteConfig: { baseUrl: "/es/" },
+            decorators: [
+                (init) => ({
+                    ...init,
+                    headers: { "X-Store-Code": "es" },
+                }),
+            ],
+        });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].url).toBe(
+            "/es/customer/section/load/?sections=obsidian-checkout&force_new_section_timestamp=true",
+        );
+        expect(calls[0].options.headers["X-Requested-With"]).toBe("XMLHttpRequest");
+        expect(calls[0].options.headers["X-Store-Code"]).toBe("es");
     });
 });

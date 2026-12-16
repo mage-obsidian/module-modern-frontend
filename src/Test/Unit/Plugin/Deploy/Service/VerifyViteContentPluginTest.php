@@ -15,6 +15,7 @@ use Magento\Framework\Exception\LocalizedException;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteOutputPublisher;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteOutputTarget;
 use MageObsidian\ModernFrontend\Model\Deploy\ViteOutputVerifier;
+use MageObsidian\ModernFrontend\Plugin\Deploy\Service\DeployViteContentPlugin;
 use MageObsidian\ModernFrontend\Plugin\Deploy\Service\VerifyViteContentPlugin;
 use PHPUnit\Framework\TestCase;
 use MageObsidian\ModernFrontend\Model\Deploy\ConsoleOutputProvider;
@@ -26,12 +27,15 @@ class VerifyViteContentPluginTest extends TestCase
 
     protected function setUp(): void
     {
+        putenv('MAGE_OBSIDIAN_STRICT_DEPLOY');
+        putenv(DeployViteContentPlugin::SKIP_BUILD_ENV_VAR);
         $this->output = new BufferedOutput();
     }
 
     protected function tearDown(): void
     {
         putenv('MAGE_OBSIDIAN_STRICT_DEPLOY');
+        putenv(DeployViteContentPlugin::SKIP_BUILD_ENV_VAR);
     }
 
     public function testSaysNothingAboutACompleteDeploy(): void
@@ -266,6 +270,22 @@ class VerifyViteContentPluginTest extends TestCase
         $plugin->afterDeploy($this->subject(), null, $this->options());
 
         $this->assertStringContainsString('MageObsidian/default', $directOutput->fetch());
+    }
+
+    public function testSkipBuildModeFailsFastWhenManifestGraphHasMissingChunks(): void
+    {
+        putenv(DeployViteContentPlugin::SKIP_BUILD_ENV_VAR . '=1');
+        $verifier = $this->createStub(ViteOutputVerifier::class);
+        $verifier->method('findUnbuilt')->willReturn([]);
+        $verifier->method('verifyManifests')->willReturn([
+            'MageObsidian/default' => ['chunks/missing.js'],
+        ]);
+        $verifier->method('findOutdated')->willReturn([]);
+
+        $this->expectException(LocalizedException::class);
+        $this->expectExceptionMessage('MageObsidian/default (chunks/missing.js)');
+
+        $this->pluginWith($verifier)->afterDeploy($this->subject(), null, $this->options());
     }
 
     private function pluginWithUnbuilt(array $unbuilt, array $outdated, array $failed = []): VerifyViteContentPlugin

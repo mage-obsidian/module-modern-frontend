@@ -14,11 +14,15 @@ use MageObsidian\ModernFrontend\Api\ConfigManagerInterface;
 use MageObsidian\ModernFrontend\Api\Data\ConfigInterface;
 use MageObsidian\ModernFrontend\Api\ModuleListInterface;
 use MageObsidian\ModernFrontend\Api\ThemeListInterface;
+use MageObsidian\ModernFrontend\Exception\ContractSourceMissingException;
 use MageObsidian\ModernFrontend\Service\Contract\ContractDiff;
 use MageObsidian\ModernFrontend\Service\Contract\ContractFileRefresher;
 use MageObsidian\ModernFrontend\Service\Contract\ContractPaths;
+use Magento\Framework\App\DeploymentConfig;
+use Magento\Framework\App\DeploymentConfig\FileReader;
 use Magento\Framework\App\DeploymentConfig\Writer\FormatterInterface;
 use Magento\Framework\App\State;
+use Magento\Framework\Config\File\ConfigFilePool;
 use Magento\Framework\Exception\FileSystemException;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Filesystem\DriverInterface;
@@ -26,6 +30,7 @@ use Magento\Framework\App\Filesystem\DirectoryList;
 use Magento\Framework\Module\Dir\Reader as ModuleDirReader;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
+use Throwable;
 use Magento\Framework\Module\ModuleList as MagentoModuleList;
 
 class ConfigManager implements ConfigManagerInterface
@@ -33,6 +38,7 @@ class ConfigManager implements ConfigManagerInterface
     public const string CONFIG_FILE = 'app/etc/mage_obsidian_frontend_modules';
     public const string JSON_EXTENSION = '.json';
     public const string PHP_EXTENSION = '.php';
+    public const string ERROR_CODE_SOURCE_MISSING = ContractSourceMissingException::ERROR_CODE;
     private const string MODULE_NAME = 'MageObsidian_ModernFrontend';
     private const string SCHEMA_FILE = 'mage_obsidian_frontend_contract.schema.json';
     private const string WRITTEN_AT = 'written_at';
@@ -45,22 +51,6 @@ class ConfigManager implements ConfigManagerInterface
      */
     private array $configData = [];
 
-    /**
-     * ConfigManager constructor.
-     *
-     * @param ModuleListInterface $moduleList
-     * @param ThemeListInterface $themeList
-     * @param MagentoModuleList $magentoModuleList
-     * @param DirectoryList $directoryList
-     * @param DriverInterface $filesystemDriver
-     * @param FormatterInterface $formatter
-     * @param State $state
-     * @param ModuleDirReader $moduleDirReader
-     * @param LoggerInterface $logger
-     * @param ContractFileRefresher $contractFileRefresher
-     *
-     * @throws LocalizedException
-     */
     public function __construct(
         private readonly ModuleListInterface $moduleList,
         private readonly ThemeListInterface $themeList,
@@ -71,7 +61,9 @@ class ConfigManager implements ConfigManagerInterface
         private readonly State $state,
         private readonly ModuleDirReader $moduleDirReader,
         private readonly LoggerInterface $logger,
-        private readonly ContractFileRefresher $contractFileRefresher
+        private readonly ContractFileRefresher $contractFileRefresher,
+        private readonly ?FileReader $configFileReader = null,
+        private readonly ?DeploymentConfig $deploymentConfig = null
     ) {
         $this->CONFIG_PATHS = [
             'php' => $this->directoryList->getPath(DirectoryList::ROOT) . '/' . self::CONFIG_FILE . self::PHP_EXTENSION,
@@ -110,7 +102,7 @@ class ConfigManager implements ConfigManagerInterface
 
         $jsonConfig = [
             ...$baseConfig,
-            'allModules' => $this->magentoModuleList->getNames(),
+            'allModules' => $this->resolveEnabledModuleNames(),
             'VUE_COMPONENTS_PATH' => ConfigInterface::VUE_COMPONENTS_PATH,
             'JS_PATH' => ConfigInterface::JS_PATH,
             'FOLDERS_TO_WATCH' => ConfigInterface::FOLDERS_TO_WATCH,
@@ -143,10 +135,66 @@ class ConfigManager implements ConfigManagerInterface
         }
 
         $this->assertValidContract($jsonForFile);
+        $this->assertSourcesExist($configModules, $configThemes);
         $this->writeFile($this->getConfigFilePath()['php'], $phpContents, $writtenAt);
         $this->writeFile($this->getConfigFilePath()['json'], (string)json_encode($jsonForFile, JSON_PRETTY_PRINT));
         $this->configData = $jsonConfig;
         return $this->configData;
+    }
+
+    private function resolveEnabledModuleNames(): array
+    {
+        if ($this->configFileReader !== null) {
+            $appConfig = $this->configFileReader->load(ConfigFilePool::APP_CONFIG);
+            if (is_array($appConfig['modules'] ?? null)) {
+                return self::filterEnabledModuleMap($appConfig['modules']);
+            }
+        }
+
+        if ($this->deploymentConfig !== null) {
+            $modules = $this->deploymentConfig->getConfigData('modules') ?? $this->deploymentConfig->get('modules');
+            if (is_array($modules)) {
+                return self::filterEnabledModuleMap($modules);
+            }
+        }
+
+        return $this->magentoModuleList->getNames();
+    }
+
+    private static function filterEnabledModuleMap(array $modules): array
+    {
+        $enabled = [];
+        foreach ($modules as $name => $status) {
+            if ($status === 1) {
+                $enabled[] = (string)$name;
+            }
+        }
+
+        return $enabled;
+    }
+
+    private function assertSourcesExist(array $modules, array $themes): void
+    {
+        $missing = [];
+        foreach ($modules as $moduleName => $definition) {
+            $src = $definition['src'] ?? null;
+            if (!is_string($src) || $src === '' || !$this->filesystemDriver->isDirectory($src)) {
+                $missing[(string)$moduleName] = is_string($src) ? $src : '';
+            }
+        }
+        foreach ($themes as $themeCode => $definition) {
+            $src = $definition['src'] ?? null;
+            if (!is_string($src) || $src === '' || !$this->filesystemDriver->isDirectory($src)) {
+                $missing[(string)$themeCode] = is_string($src) ? $src : '';
+            }
+        }
+        if ($missing === []) {
+            return;
+        }
+
+        $exception = ContractSourceMissingException::fromMissingSources($missing);
+        $this->logger->error($exception->getMessage());
+        throw $exception;
     }
 
     /**
@@ -327,14 +375,44 @@ class ConfigManager implements ConfigManagerInterface
         return $this->CONFIG_PATHS;
     }
 
-    /**
-     * @throws FileSystemException
-     */
     public function hasConfig(): bool
     {
         $configFilePaths = $this->getConfigFilePath();
 
         return $this->filesystemDriver->isExists($configFilePaths['php']) && $this->filesystemDriver->isExists($configFilePaths['json']);
+    }
+
+    public function hasValidConfig(): bool
+    {
+        try {
+            if (!$this->hasConfig()) {
+                return false;
+            }
+            $paths = $this->getConfigFilePath();
+            $rawJson = $this->filesystemDriver->fileGetContents($paths['json']);
+            $decodedArray = json_decode($rawJson, true);
+            $decodedObject = json_decode($rawJson);
+            if (!is_array($decodedArray) || !($decodedObject instanceof \stdClass)) {
+                return false;
+            }
+            if (($decodedArray['schema_version'] ?? null) !== ConfigInterface::SCHEMA_VERSION) {
+                return false;
+            }
+            $schemaPath = $this->moduleDirReader->getModuleDir('etc', self::MODULE_NAME)
+                . '/' . self::SCHEMA_FILE;
+            $schema = json_decode($this->filesystemDriver->fileGetContents($schemaPath));
+            $validator = new JsonSchemaValidator();
+            $validator->validate($decodedObject, $schema);
+            if (!$validator->isValid()) {
+                return false;
+            }
+            $loaded = $this->get();
+            return ($loaded['schema_version'] ?? null) === ConfigInterface::SCHEMA_VERSION
+                && is_array($loaded['modules'] ?? null)
+                && is_array($loaded['themes'] ?? null);
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     /**

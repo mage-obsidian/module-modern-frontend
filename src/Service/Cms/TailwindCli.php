@@ -11,7 +11,9 @@ namespace MageObsidian\ModernFrontend\Service\Cms;
 
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\Filesystem\DirectoryList;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Filesystem\Driver\File;
+use Magento\Framework\Phrase;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Process\Process;
 use Throwable;
@@ -44,14 +46,80 @@ class TailwindCli
 
     public function getBinaryPath(): string
     {
-        $configured = trim((string)$this->scopeConfig->getValue(self::CONFIG_PATH));
-        if ($configured === '') {
-            return $this->directoryList->getRoot() . '/' . self::DEFAULT_BIN;
+        $root = rtrim($this->directoryList->getRoot(), '/\\');
+        $realRoot = realpath($root);
+        if ($realRoot === false) {
+            throw new LocalizedException(
+                new Phrase('Magento root directory "%1" could not be resolved.', [$root])
+            );
         }
 
-        return str_starts_with($configured, '/')
-            ? $configured
-            : $this->directoryList->getRoot() . '/' . ltrim($configured, '/');
+        $configured = trim((string)$this->scopeConfig->getValue(self::CONFIG_PATH));
+        $rawPath = $configured === '' ? self::DEFAULT_BIN : $configured;
+
+        if (str_contains($rawPath, "\0")) {
+            throw new LocalizedException(
+                new Phrase('Tailwind CLI binary path "%1" resolves outside the Magento root directory.', [$rawPath])
+            );
+        }
+
+        $normalizedRaw = str_replace('\\', '/', $rawPath);
+        $candidate = str_starts_with($normalizedRaw, '/')
+            ? $normalizedRaw
+            : $realRoot . DIRECTORY_SEPARATOR . ltrim($normalizedRaw, '/');
+
+        $resolved = $this->resolveCandidatePath($candidate);
+        if ($resolved === null || !str_starts_with($resolved, $realRoot . DIRECTORY_SEPARATOR)) {
+            throw new LocalizedException(
+                new Phrase('Tailwind CLI binary path "%1" resolves outside the Magento root directory.', [$rawPath])
+            );
+        }
+
+        return $resolved;
+    }
+
+    private function resolveCandidatePath(string $candidate): ?string
+    {
+        $probe = rtrim($candidate, '/');
+        if ($probe === '') {
+            return null;
+        }
+
+        $tailSegments = [];
+        while (!file_exists($probe) && !is_link($probe)) {
+            $parent = dirname($probe);
+            if ($parent === $probe) {
+                return null;
+            }
+            array_unshift($tailSegments, basename($probe));
+            $probe = $parent;
+        }
+
+        $realAncestor = realpath($probe);
+        if ($realAncestor === false) {
+            return null;
+        }
+
+        if ($tailSegments === []) {
+            return $realAncestor;
+        }
+
+        $segments = explode(DIRECTORY_SEPARATOR, $realAncestor);
+        foreach ($tailSegments as $segment) {
+            if ($segment === '' || $segment === '.') {
+                continue;
+            }
+            if ($segment === '..') {
+                if (count($segments) <= 1) {
+                    return null;
+                }
+                array_pop($segments);
+                continue;
+            }
+            $segments[] = $segment;
+        }
+
+        return implode(DIRECTORY_SEPARATOR, $segments);
     }
 
     public function isAvailable(): bool
@@ -86,7 +154,15 @@ class TailwindCli
         if ($classes === []) {
             return '';
         }
-        if (!$this->isAvailable()) {
+
+        try {
+            if (!$this->isAvailable()) {
+                return null;
+            }
+            $binaryPath = $this->getBinaryPath();
+        } catch (Throwable $e) {
+            $this->logger->warning('MageObsidian: could not resolve the Tailwind CLI binary: ' . $e->getMessage());
+
             return null;
         }
 
@@ -103,7 +179,7 @@ class TailwindCli
             $this->fileDriver->filePutContents($content, self::asMarkup($classes));
             $this->fileDriver->filePutContents($input, self::inputCss($themeSourceCss, $content));
 
-            $process = $this->createProcess([$this->getBinaryPath(), '-i', $input, '-o', $output]);
+            $process = $this->createProcess([$binaryPath, '-i', $input, '-o', $output]);
             $process->run();
 
             if (!$process->isSuccessful()) {

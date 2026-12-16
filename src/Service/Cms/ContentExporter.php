@@ -14,6 +14,9 @@ use Magento\Cms\Model\ResourceModel\Page\CollectionFactory as PageCollectionFact
 use Magento\Framework\App\Filesystem\DirectoryList;
 use Magento\Framework\Filesystem\Driver\File;
 use MageObsidian\ModernFrontend\Api\Data\ConfigInterface;
+use MageObsidian\ModernFrontend\Service\Cms\Source\BlockContentSource;
+use MageObsidian\ModernFrontend\Service\Cms\Source\PageContentSource;
+use UnexpectedValueException;
 
 /**
  * Writes CMS content to disk so Tailwind's scanner can see it.
@@ -41,13 +44,11 @@ class ContentExporter
         private readonly BlockCollectionFactory $blockCollectionFactory,
         private readonly DirectoryList $directoryList,
         private readonly File $fileDriver,
-        private readonly array $ignoredClassPrefixes = []
+        private readonly array $ignoredClassPrefixes = [],
+        private readonly array $sources = []
     ) {
     }
 
-    /**
-     * @return array{pages: int, blocks: int, skipped: int, candidates: string[]}
-     */
     public function export(): array
     {
         $root = $this->rootPath();
@@ -58,13 +59,16 @@ class ContentExporter
         $written = ['pages' => 0, 'blocks' => 0, 'skipped' => 0];
         $candidates = [];
 
-        foreach ([self::PAGES_DIR => $this->pages(), self::BLOCKS_DIR => $this->blocks()] as $dir => $rows) {
-            foreach ($rows as $identifier => $content) {
+        foreach ($this->resolvedSources() as $dir => $source) {
+            if (!array_key_exists($dir, $written)) {
+                $written[$dir] = 0;
+            }
+            foreach ($source->extract() as $identifier => $content) {
                 if ($content === null) {
                     $written['skipped']++;
                     continue;
                 }
-                $this->write($root . DIRECTORY_SEPARATOR . $dir, $identifier, $content);
+                $this->write($root . DIRECTORY_SEPARATOR . $dir, (string)$identifier, $content);
                 $written[$dir]++;
                 $candidates[] = ClassCandidates::extract($content, $this->ignoredClassPrefixes);
             }
@@ -79,22 +83,11 @@ class ContentExporter
         return $written + ['candidates' => $candidates];
     }
 
-    /**
-     * The class names written across every page and block that is in scope,
-     * read straight from the database rather than from the last export.
-     *
-     * This is what the runtime compares against the build's baseline, so it has
-     * to answer for the content as it is now — an export that ran an hour ago
-     * would make the difference stale in exactly the case the difference exists
-     * to catch.
-     *
-     * @return string[]
-     */
     public function collectCandidates(): array
     {
         $candidates = [];
-        foreach ([$this->pages(), $this->blocks()] as $rows) {
-            foreach ($rows as $content) {
+        foreach ($this->resolvedSources() as $source) {
+            foreach ($source->extract() as $content) {
                 if ($content !== null) {
                     $candidates[] = ClassCandidates::extract($content, $this->ignoredClassPrefixes);
                 }
@@ -132,36 +125,30 @@ class ContentExporter
         return $this->rootPath() . DIRECTORY_SEPARATOR . ConfigInterface::CMS_CANDIDATES_FILE;
     }
 
-    /**
-     * Content by identifier, with `null` marking an entity excluded from the scan.
-     *
-     * @return array<string, string|null>
-     */
-    private function pages(): array
+    private function resolvedSources(): array
     {
-        $rows = [];
-        foreach ($this->pageCollectionFactory->create() as $page) {
-            $rows[(string)$page->getIdentifier()] = $page->getData(self::SKIP_FLAG)
-                ? null
-                : (string)$page->getContent();
+        if ($this->sources === []) {
+            return [
+                self::PAGES_DIR => new PageContentSource($this->pageCollectionFactory),
+                self::BLOCKS_DIR => new BlockContentSource($this->blockCollectionFactory),
+            ];
         }
 
-        return $rows;
-    }
-
-    /**
-     * @return array<string, string|null>
-     */
-    private function blocks(): array
-    {
-        $rows = [];
-        foreach ($this->blockCollectionFactory->create() as $block) {
-            $rows[(string)$block->getIdentifier()] = $block->getData(self::SKIP_FLAG)
-                ? null
-                : (string)$block->getContent();
+        $resolved = [];
+        foreach ($this->sources as $key => $source) {
+            if (!$source instanceof ContentSourceInterface) {
+                throw new UnexpectedValueException(sprintf(
+                    'CMS content source "%s" must implement %s, %s given.',
+                    is_string($key) ? $key : (string)$key,
+                    ContentSourceInterface::class,
+                    get_debug_type($source)
+                ));
+            }
+            $name = trim(preg_replace('~[^A-Za-z0-9_-]+~', '-', (string)$key) ?? '', '-');
+            $resolved[$name !== '' ? $name : 'source-' . count($resolved)] = $source;
         }
 
-        return $rows;
+        return $resolved;
     }
 
     private function write(string $dir, string $identifier, string $content): void

@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace MageObsidian\ModernFrontend\Model\Image;
 
 use InvalidArgumentException;
+use Magento\Framework\Escaper;
 
 /**
  * Builds a Core-Web-Vitals-friendly `<img>` (or `<picture>` when alternative
@@ -22,6 +23,10 @@ use InvalidArgumentException;
  */
 class ImageRenderer
 {
+    public function __construct(
+        private readonly ?Escaper $escaper = null
+    ) {
+    }
     /**
      * @param string $src Image URL (required).
      * @param array{
@@ -128,11 +133,20 @@ class ImageRenderer
                 continue;
             }
 
-            $safeValue = htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+            $safeValue = $this->escapeAttributeValue((string)$value);
             $out .= ' ' . $safeName . '="' . $safeValue . '"';
         }
 
         return $out;
+    }
+
+    private function escapeAttributeValue(string $value): string
+    {
+        if ($this->escaper !== null) {
+            return (string)$this->escaper->escapeHtmlAttr($value, false);
+        }
+
+        return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8', false);
     }
 
     private function stringOrNull(int|string|null $value): ?string

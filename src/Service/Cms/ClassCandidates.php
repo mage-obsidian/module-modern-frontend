@@ -26,6 +26,24 @@ class ClassCandidates
     /** Both quote styles, and `class` may be spelled with any casing in pasted HTML. */
     private const string PATTERN = '~\bclass\s*=\s*(["\'])(?<value>.*?)\1~is';
 
+    private const array DEFAULT_IGNORED_PREFIXES = [
+        'pagebuilder-',
+    ];
+
+    private const array PAGEBUILDER_STRUCTURAL_CLASSES = [
+        'bypass-html-filter' => true,
+        'row-contained' => true,
+        'row-full-width-inner' => true,
+        'tab-align-center' => true,
+        'tab-align-left' => true,
+        'tab-align-right' => true,
+        'tab-header' => true,
+        'tab-title' => true,
+        'tabs-content' => true,
+        'tabs-navigation' => true,
+        'video-overlay' => true,
+    ];
+
     /**
      * @param string $html
      *
@@ -38,22 +56,34 @@ class ClassCandidates
         // it. Scanning the unescaped copy as well costs nothing: a stray class
         // picked up from escaped sample markup only means one more rule.
         $candidates = self::scan($html) + self::scan(html_entity_decode($html, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
+        $prefixes = array_values(array_unique(array_merge(self::DEFAULT_IGNORED_PREFIXES, $ignoredPrefixes)));
 
         $candidates = array_values(array_filter(
             array_keys($candidates),
-            static function (string $class) use ($ignoredPrefixes): bool {
-                foreach ($ignoredPrefixes as $prefix) {
-                    if (str_starts_with($class, $prefix)) {
-                        return false;
-                    }
-                }
-
-                return true;
-            }
+            static fn(string $class): bool => self::isAllowedCandidate($class, $prefixes)
         ));
         sort($candidates);
 
         return $candidates;
+    }
+
+    private static function isAllowedCandidate(string $class, array $ignoredPrefixes): bool
+    {
+        if (isset(self::PAGEBUILDER_STRUCTURAL_CLASSES[$class])) {
+            return false;
+        }
+
+        if (str_contains($class, '\\') || str_contains($class, '::') || str_contains($class, '/')) {
+            return false;
+        }
+
+        foreach ($ignoredPrefixes as $prefix) {
+            if ($prefix !== '' && str_starts_with($class, $prefix)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

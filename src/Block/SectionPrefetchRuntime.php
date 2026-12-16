@@ -38,15 +38,12 @@ class SectionPrefetchRuntime extends AbstractBlock
      */
     public function getSections(): array
     {
-        $sections = $this->getData('sections');
-        if (!is_array($sections)) {
-            return [];
-        }
+        return $this->normalizeSectionList($this->getData('sections'));
+    }
 
-        return array_values(array_unique(array_filter(
-            array_map(static fn($name): string => is_string($name) ? trim($name) : '', $sections),
-            static fn(string $name): bool => $name !== ''
-        )));
+    public function getRequiredSections(): array
+    {
+        return $this->normalizeSectionList($this->getData('required_sections'));
     }
 
     protected function _toHtml(): string
@@ -61,10 +58,28 @@ class SectionPrefetchRuntime extends AbstractBlock
             return '';
         }
 
+        $payload = ['url' => $this->getSectionLoadUrl($sections), 'sections' => $sections];
+        $requiredSections = $this->getRequiredSections();
+        if ($requiredSections !== []) {
+            $payload['requiredSections'] = $requiredSections;
+        }
+
         return $this->pageConfigRenderer->render(
             PageConfigRenderer::SECTION_PREFETCH,
-            ['url' => $this->getSectionLoadUrl($sections), 'sections' => $sections]
+            $payload
         ) . $this->secureRenderer->renderTag('script', [], $script, false);
+    }
+
+    private function normalizeSectionList(mixed $sections): array
+    {
+        if (!is_array($sections)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(
+            array_map(static fn($name): string => is_string($name) ? trim($name) : '', $sections),
+            static fn(string $name): bool => $name !== ''
+        )));
     }
 
     /**

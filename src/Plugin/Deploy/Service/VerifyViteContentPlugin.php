@@ -82,6 +82,18 @@ class VerifyViteContentPlugin
             )->render());
         }
 
+        $manifestErrors = $this->verifier->verifyManifests($options);
+        if ($manifestErrors !== []) {
+            $describedManifests = [];
+            foreach ($manifestErrors as $theme => $missing) {
+                $describedManifests[] = sprintf('%s (%s)', $theme, implode(', ', $missing));
+            }
+            $this->report(__(
+                'Mage Obsidian Vite output verification failed for %1.',
+                implode('; ', $describedManifests)
+            )->render());
+        }
+
         $this->republish($this->verifier->findOutdated($options));
 
         $tampered = $this->verifier->findTampered($options);
@@ -133,7 +145,10 @@ class VerifyViteContentPlugin
 
     private function report(string $message): void
     {
-        if (getenv(self::STRICT_ENV_VAR) === '1') {
+        if (
+            getenv(self::STRICT_ENV_VAR) === '1'
+            || DeployViteContentPlugin::isBuildSkipped(getenv(DeployViteContentPlugin::SKIP_BUILD_ENV_VAR))
+        ) {
             throw new LocalizedException(new Phrase('%1', [$message]));
         }
         $this->warn($message);

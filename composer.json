@@ -58,7 +58,8 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-master": "4.x-dev"
+            "dev-master": "4.x-dev",
+            "dev-release/4.5": "4.5.x-dev"
         }
     }
 }

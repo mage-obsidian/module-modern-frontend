@@ -304,4 +304,68 @@ class PackageFilePluginTest extends TestCase
         $this->assertSame('kept', $this->plugin($configManager)->aroundSetPackage($file, $proceed, $package));
         $this->assertTrue($called);
     }
+
+    public function testBlocksChildObsidianThemeFromInheritingParentGeneratedFiles(): void
+    {
+        $configManager = $this->createStub(ConfigManagerInterface::class);
+        $configManager->method('isModuleEnabled')->willReturn(false);
+        $configManager->method('isThemeEnabled')->willReturnCallback(
+            static fn(string $theme): bool => in_array($theme, ['Acme/base', 'Acme/child'], true)
+        );
+
+        $parentFile = $this->createMock(PackageFile::class);
+        $parentFile->method('getModule')->willReturn('');
+        $parentFile->method('getTheme')->willReturn('Acme/base');
+        $parentFile->method('getArea')->willReturn('frontend');
+        $parentFile->method('getFileName')->willReturn('generated/lib/vue.js');
+        $parentFile->method('getDeployedFileName')->willReturn('generated/lib/vue.js');
+        $parentFile->method('getSourcePath')->willReturn('/abs/themes/Acme/base/web/generated/lib/vue.js');
+        $parentFile->method('getOrigPackage')->willReturn($this->package('Acme/base'));
+
+        $proceed = function () {
+            $this->fail('Child theme must never inherit parent web/generated files');
+        };
+
+        $this->assertNull(
+            $this->plugin($configManager)->aroundSetPackage($parentFile, $proceed, $this->package('Acme/child'))
+        );
+    }
+
+    public function testKeepsEachObsidianThemeOwnGeneratedFilesInParallelDeploy(): void
+    {
+        $configManager = $this->createStub(ConfigManagerInterface::class);
+        $configManager->method('isModuleEnabled')->willReturn(false);
+        $configManager->method('isThemeEnabled')->willReturnCallback(
+            static fn(string $theme): bool => in_array($theme, ['Acme/base', 'Acme/child'], true)
+        );
+        $configManager->method('get')->willReturn([
+            'themes' => [
+                'Acme/base' => ['src' => '/abs/themes/Acme/base', 'parent' => null],
+                'Acme/child' => ['src' => '/abs/themes/Acme/child', 'parent' => 'Acme/base'],
+            ],
+        ]);
+
+        foreach (['Acme/base', 'Acme/child'] as $themeCode) {
+            $ownFile = $this->createMock(PackageFile::class);
+            $ownFile->method('getModule')->willReturn('');
+            $ownFile->method('getTheme')->willReturn($themeCode);
+            $ownFile->method('getArea')->willReturn('frontend');
+            $ownFile->method('getFileName')->willReturn('generated/css/style.css');
+            $ownFile->method('getDeployedFileName')->willReturn('generated/css/style.css');
+            $ownFile->method('getSourcePath')->willReturn('/abs/themes/' . $themeCode . '/web/generated/css/style.css');
+            $ownFile->method('getOrigPackage')->willReturn(null);
+
+            $called = false;
+            $proceed = function () use (&$called): string {
+                $called = true;
+                return 'kept';
+            };
+
+            $this->assertSame(
+                'kept',
+                $this->plugin($configManager)->aroundSetPackage($ownFile, $proceed, $this->package($themeCode))
+            );
+            $this->assertTrue($called);
+        }
+    }
 }

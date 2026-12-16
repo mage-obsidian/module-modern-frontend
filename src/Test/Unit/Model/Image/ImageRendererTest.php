@@ -122,4 +122,17 @@ class ImageRendererTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->renderer->render('');
     }
+
+    public function testPreservesExistingHtmlEntitiesWithoutDoubleEncoding(): void
+    {
+        $html = $this->renderer->render('https://acme.test/a.jpg?x=1&y=2', [
+            'alt' => 'Acme&trade; &amp; Co &#8482; &bogus',
+            'attributes' => ['title' => 'Registered&reg;'],
+        ]);
+
+        $this->assertStringContainsString('alt="Acme&trade; &amp; Co &#8482; &amp;bogus"', $html);
+        $this->assertStringContainsString('title="Registered&reg;"', $html);
+        $this->assertStringNotContainsString('&amp;trade;', $html);
+        $this->assertStringNotContainsString('&amp;reg;', $html);
+    }
 }

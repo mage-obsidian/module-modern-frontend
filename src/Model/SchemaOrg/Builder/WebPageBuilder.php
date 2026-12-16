@@ -41,12 +41,12 @@ class WebPageBuilder
             'url' => $url,
         ];
 
-        $name = $this->text($data['name'] ?? null);
+        $name = $this->plainText($data['name'] ?? null);
         if ($name !== null) {
             $node['name'] = $name;
         }
 
-        $description = $this->text($data['description'] ?? null);
+        $description = $this->plainText($data['description'] ?? null);
         if ($description !== null) {
             $node['description'] = $description;
         }

@@ -11,8 +11,10 @@ namespace MageObsidian\ModernFrontend\Test\Unit\Model\SchemaOrg\Builder;
 
 use MageObsidian\ModernFrontend\Model\SchemaOrg\Builder\ProductBuilder;
 use MageObsidian\ModernFrontend\Model\SchemaOrg\JsonLdRenderer;
+use MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRangeProviderInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use UnexpectedValueException;
 
 class ProductBuilderTest extends TestCase
 {
@@ -260,5 +262,78 @@ class ProductBuilderTest extends TestCase
             . '"itemCondition":"https://schema.org/NewCondition","priceValidUntil":"2027-08-30"}}</script>',
             (new JsonLdRenderer())->render($node)
         );
+    }
+
+    public function testIntegratesPriceRangeProviderKeyedByTypeId(): void
+    {
+        $customProvider = new class implements PriceRangeProviderInterface {
+            public function getPriceRange(object $product): ?array
+            {
+                return [
+                    'lowPrice' => 25.0,
+                    'highPrice' => 100.0,
+                    'offerCount' => 4,
+                ];
+            }
+        };
+
+        $builder = new ProductBuilder(['custom_voucher' => $customProvider]);
+        $node = $builder->build([
+            'name' => 'Voucher',
+            'type_id' => 'custom_voucher',
+            'product' => new \stdClass(),
+            'priceCurrency' => 'USD',
+        ]);
+
+        $this->assertSame([
+            '@type' => 'AggregateOffer',
+            'lowPrice' => '25.00',
+            'highPrice' => '100.00',
+            'offerCount' => 4,
+            'priceCurrency' => 'USD',
+        ], $node['offers']);
+    }
+
+    public function testRejectsInvalidPriceRangeProviderEntry(): void
+    {
+        $builder = new ProductBuilder(['broken' => new \stdClass()]);
+
+        $this->expectException(UnexpectedValueException::class);
+
+        $builder->build(['name' => 'X', 'type_id' => 'broken']);
+    }
+
+    public static function nonPositiveOrHiddenOffersProvider(): array
+    {
+        return [
+            'zero int' => [['name' => 'X', 'price' => 0]],
+            'zero float' => [['name' => 'X', 'price' => 0.0]],
+            'zero string' => [['name' => 'X', 'price' => '0.00']],
+            'negative price' => [['name' => 'X', 'price' => -12.5]],
+            'zero range' => [['name' => 'X', 'lowPrice' => 0, 'highPrice' => 0]],
+            'negative low range' => [['name' => 'X', 'lowPrice' => -5, 'highPrice' => 20]],
+            'price not visible' => [['name' => 'X', 'price' => 49.99, 'priceVisible' => false]],
+            'cannot show price' => [['name' => 'X', 'price' => 49.99, 'canShowPrice' => false]],
+        ];
+    }
+
+    #[DataProvider('nonPositiveOrHiddenOffersProvider')]
+    public function testOmitsOffersWhenPriceIsZeroNegativeOrNotVisible(array $payload): void
+    {
+        $node = $this->builder->build($payload);
+
+        $this->assertSame('Product', $node['@type']);
+        $this->assertArrayNotHasKey('offers', $node);
+    }
+
+    public function testExtractsDomTolerantPlainTextPreservingRawLessThanInBuilderFields(): void
+    {
+        $node = $this->builder->build([
+            'name' => '<span>Scale 5 < 10</span>',
+            'description' => '<p>Ratio 5 < 10 &amp; <strong>tested</strong> for <2kg loads.</p>',
+        ]);
+
+        $this->assertSame('Scale 5 < 10', $node['name']);
+        $this->assertSame('Ratio 5 < 10 & tested for <2kg loads.', $node['description']);
     }
 }

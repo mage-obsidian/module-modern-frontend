@@ -9,6 +9,9 @@ declare(strict_types=1);
 
 namespace MageObsidian\ModernFrontend\Model\SchemaOrg\Builder;
 
+use MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRangeProviderInterface;
+use UnexpectedValueException;
+
 /**
  * Builds a `Product` schema.org node (with a nested `Offer`).
  *
@@ -27,6 +30,16 @@ class ProductBuilder
         13 => 'gtin13',
         14 => 'gtin14',
     ];
+
+    public function __construct(
+        private readonly array $priceRangeProviders = []
+    ) {
+    }
+
+    public function hasPriceRangeProvider(string $typeId): bool
+    {
+        return $typeId !== '' && array_key_exists($typeId, $this->priceRangeProviders);
+    }
 
     /**
      * @param array{
@@ -54,7 +67,9 @@ class ProductBuilder
      */
     public function build(array $data): array
     {
-        $name = $this->text($data['name'] ?? null);
+        $data = $this->applyPriceRangeProvider($data);
+
+        $name = $this->plainText($data['name'] ?? null);
         if ($name === null) {
             return [];
         }
@@ -73,7 +88,7 @@ class ProductBuilder
             $node['image'] = $images;
         }
 
-        $description = $this->text($data['description'] ?? null);
+        $description = $this->plainText($data['description'] ?? null);
         if ($description !== null) {
             $node['description'] = $description;
         }
@@ -97,7 +112,7 @@ class ProductBuilder
             $node[$property] = $value;
         }
 
-        $brand = $this->text($data['brand'] ?? null);
+        $brand = $this->plainText($data['brand'] ?? null);
         if ($brand !== null) {
             $node['brand'] = [
                 '@type' => 'Brand',
@@ -105,7 +120,7 @@ class ProductBuilder
             ];
         }
 
-        $category = $this->text($data['category'] ?? null);
+        $category = $this->plainText($data['category'] ?? null);
         if ($category !== null) {
             $node['category'] = $category;
         }
@@ -125,6 +140,13 @@ class ProductBuilder
      */
     private function buildOffer(array $data): array
     {
+        if (
+            (array_key_exists('priceVisible', $data) && !$data['priceVisible'])
+            || (array_key_exists('canShowPrice', $data) && !$data['canShowPrice'])
+        ) {
+            return [];
+        }
+
         $offer = $this->buildOfferHead($data);
         if ($offer === []) {
             return [];
@@ -160,10 +182,18 @@ class ProductBuilder
 
     private function buildOfferHead(array $data): array
     {
+        $hasLowInput = array_key_exists('lowPrice', $data) && $data['lowPrice'] !== null && $data['lowPrice'] !== '';
+        $hasHighInput = array_key_exists('highPrice', $data) && $data['highPrice'] !== null && $data['highPrice'] !== '';
         $low = $this->price($data['lowPrice'] ?? null);
         $high = $this->price($data['highPrice'] ?? null);
 
-        if ($low !== null && $high !== null && $high !== $low) {
+        if (($hasLowInput && $low === null) || ($hasHighInput && $high === null)) {
+            if (!array_key_exists('price', $data) || $this->price($data['price']) === null) {
+                return [];
+            }
+        }
+
+        if ($low !== null && $high !== null && $high !== $low && (float)$high > (float)$low) {
             $offer = [
                 '@type' => 'AggregateOffer',
                 'lowPrice' => $low,
@@ -186,6 +216,53 @@ class ProductBuilder
             '@type' => 'Offer',
             'price' => $price,
         ];
+    }
+
+    private function applyPriceRangeProvider(array $data): array
+    {
+        if (isset($data['lowPrice']) || isset($data['highPrice'])) {
+            return $data;
+        }
+
+        $product = ($data['product'] ?? null);
+        $typeId = $this->text($data['type_id'] ?? null);
+        if ($typeId === null && is_object($product) && method_exists($product, 'getTypeId')) {
+            $typeId = $this->text($product->getTypeId());
+        }
+
+        if ($typeId === null || !array_key_exists($typeId, $this->priceRangeProviders)) {
+            return $data;
+        }
+
+        $provider = $this->priceRangeProviders[$typeId];
+        if (!$provider instanceof PriceRangeProviderInterface) {
+            throw new UnexpectedValueException(sprintf(
+                'Schema.org price range provider for type "%s" must implement %s, %s given.',
+                $typeId,
+                PriceRangeProviderInterface::class,
+                get_debug_type($provider)
+            ));
+        }
+
+        $subject = is_object($product) ? $product : (object)$data;
+        $range = $provider->getPriceRange($subject);
+        if (!is_array($range)) {
+            return $data;
+        }
+
+        $data['lowPrice'] = $range['lowPrice'] ?? null;
+        $data['highPrice'] = $range['highPrice'] ?? null;
+        if (array_key_exists('offerCount', $range) && ($data['offerCount'] ?? null) === null) {
+            $data['offerCount'] = $range['offerCount'];
+        }
+        if (array_key_exists('priceVisible', $range) && $range['priceVisible'] === false) {
+            $data['priceVisible'] = false;
+        }
+        if (($data['price'] ?? null) === null && ($range['lowPrice'] ?? null) !== null) {
+            $data['price'] = $range['lowPrice'];
+        }
+
+        return $data;
     }
 
     private function buildGtin(mixed $gtin): array
@@ -225,10 +302,20 @@ class ProductBuilder
      */
     private function price(mixed $price): ?string
     {
-        if ($price === null || $price === '' || !is_scalar($price)) {
+        if ($price === null || $price === '' || !is_scalar($price) || is_bool($price)) {
             return null;
         }
 
-        return number_format((float)$price, 2, '.', '');
+        $raw = trim((string)$price);
+        if ($raw === '' || !is_numeric($raw)) {
+            return null;
+        }
+
+        $numeric = (float)$raw;
+        if (!is_finite($numeric) || $numeric <= 0.0) {
+            return null;
+        }
+
+        return number_format($numeric, 2, '.', '');
     }
 }

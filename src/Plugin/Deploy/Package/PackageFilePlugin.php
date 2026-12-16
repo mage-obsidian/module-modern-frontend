@@ -60,6 +60,19 @@ readonly class PackageFilePlugin
      */
     private function canAddFile(PackageFile $file, Package $package): bool
     {
+        if ($this->isGeneratedThemeFile($file)) {
+            $packageTheme = (string)$package->getTheme();
+            if ($packageTheme === '' || !$this->configManager->isThemeEnabled($packageTheme)) {
+                return false;
+            }
+
+            if (!$this->belongsToPackageTheme($file, $packageTheme)) {
+                return false;
+            }
+
+            return $this->isFileEligibleForProcessing($file);
+        }
+
         $module = $file->getModule() ?? '';
         $isObsidianModuleFile = $module !== '' && $this->configManager->isModuleEnabled($module);
 
@@ -73,6 +86,67 @@ readonly class PackageFilePlugin
         }
 
         return $this->isFileEligibleForProcessing($file);
+    }
+
+    private function isGeneratedThemeFile(PackageFile $file): bool
+    {
+        $module = (string)$file->getModule();
+        if ($module !== '') {
+            return false;
+        }
+
+        foreach ([(string)$file->getFileName(), (string)$file->getDeployedFileName()] as $relative) {
+            $normalized = ltrim(str_replace('\\', '/', $relative), '/');
+            if (
+                $normalized === ConfigInterface::GENERATED_PATH
+                || str_starts_with($normalized, ConfigInterface::GENERATED_PATH . '/')
+                || $normalized === ConfigInterface::VITE_GENERATED_PATH
+                || str_starts_with($normalized, ConfigInterface::VITE_GENERATED_PATH . '/')
+            ) {
+                return true;
+            }
+        }
+
+        $sourcePath = str_replace('\\', '/', (string)$file->getSourcePath());
+        return str_contains($sourcePath, '/web/' . ConfigInterface::GENERATED_PATH . '/')
+            || str_ends_with($sourcePath, '/web/' . ConfigInterface::GENERATED_PATH)
+            || str_contains($sourcePath, '/web/' . ConfigInterface::VITE_GENERATED_PATH . '/')
+            || str_ends_with($sourcePath, '/web/' . ConfigInterface::VITE_GENERATED_PATH);
+    }
+
+    private function belongsToPackageTheme(PackageFile $file, string $packageTheme): bool
+    {
+        $fileTheme = (string)$file->getTheme();
+        $origTheme = self::origThemeOf($file->getOrigPackage());
+
+        if ($fileTheme === '' && $origTheme === '') {
+            return false;
+        }
+        if ($fileTheme !== '' && $fileTheme !== $packageTheme) {
+            return false;
+        }
+        if ($origTheme !== '' && $origTheme !== $packageTheme) {
+            return false;
+        }
+
+        $contractThemes = $this->configManager->get()['themes'] ?? [];
+        $themeSrc = is_array($contractThemes[$packageTheme] ?? null)
+            ? ($contractThemes[$packageTheme]['src'] ?? null)
+            : null;
+        $sourcePath = str_replace('\\', '/', (string)$file->getSourcePath());
+        if (is_string($themeSrc) && $themeSrc !== '' && $sourcePath !== '') {
+            $expectedPrefix = rtrim(str_replace('\\', '/', $themeSrc), '/') . '/web/';
+            if (!str_starts_with($sourcePath, $expectedPrefix)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static function origThemeOf(mixed $origPackage): string
+    {
+        return $origPackage instanceof Package ? (string)$origPackage->getTheme() : '';
     }
 
     /**

@@ -11,15 +11,33 @@ namespace MageObsidian\ModernFrontend\Test\Unit\Service;
 
 use MageObsidian\ModernFrontend\Api\ModuleListInterface;
 use MageObsidian\ModernFrontend\Api\ThemeListInterface;
+use MageObsidian\ModernFrontend\Exception\ContractSourceMissingException;
 use MageObsidian\ModernFrontend\Service\ConfigManager;
 use MageObsidian\ModernFrontend\Service\Contract\ContractFileRefresher;
+use MageObsidian\ModernFrontend\Service\ModuleList as ObsidianModuleList;
+use MageObsidian\ModernFrontend\Service\ModuleList\Loader as ObsidianModuleLoader;
+use MageObsidian\ModernFrontend\Service\ThemeList as ObsidianThemeList;
+use MageObsidian\ModernFrontend\Service\ThemeList\Loader as ObsidianThemeLoader;
+use Magento\Framework\App\DeploymentConfig\FileReader;
 use Magento\Framework\App\DeploymentConfig\Writer\FormatterInterface;
+use Magento\Framework\App\DeploymentConfig\Writer\PhpFormatter;
 use Magento\Framework\App\Filesystem\DirectoryList;
 use Magento\Framework\App\State;
+use Magento\Framework\Component\ComponentRegistrar;
+use Magento\Framework\Component\ComponentRegistrarInterface;
+use Magento\Framework\Config\File\ConfigFilePool;
+use Magento\Framework\Config\ValidationStateInterface;
 use Magento\Framework\Exception\LocalizedException;
+use Magento\Framework\Filesystem\Driver\File as FileDriver;
 use Magento\Framework\Filesystem\DriverInterface;
+use Magento\Framework\Filesystem\DriverPool;
 use Magento\Framework\Module\Dir\Reader as ModuleDirReader;
 use Magento\Framework\Module\ModuleList as MagentoModuleList;
+use Magento\Framework\View\Design\Theme\ThemePackage;
+use Magento\Framework\View\Design\Theme\ThemePackageFactory;
+use Magento\Framework\View\Design\Theme\ThemePackageList;
+use Magento\Framework\Xml\Parser;
+use Magento\Framework\Xml\ParserFactory;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 
@@ -30,7 +48,7 @@ use Psr\Log\LoggerInterface;
  */
 class ConfigManagerTest extends TestCase
 {
-    private const ROOT = '/tmp/mage-obsidian-cfgtest';
+    private const ROOT = __DIR__ . '/../../../../../../.claude-tmp/mage-obsidian-cfgtest';
     private const JSON_FILE = self::ROOT . '/app/etc/mage_obsidian_frontend_modules.json';
     private const PHP_FILE = self::ROOT . '/app/etc/mage_obsidian_frontend_modules.php';
 
@@ -385,6 +403,229 @@ class ConfigManagerTest extends TestCase
         $this->assertSame([], array_merge(...array_values($drift['themes'])));
     }
 
+    public function testGenerateThrowsContractSourceMissingWhenModuleOrThemeSrcDoesNotExist(): void
+    {
+        $moduleList = $this->createStub(ModuleListInterface::class);
+        $moduleList->method('getAllEnabled')->willReturn([
+            'Vendor_Present' => ['path' => '/src/Vendor/Present'],
+            'Vendor_Missing' => ['path' => '/src/Vendor/Missing'],
+        ]);
+        $themeList = $this->createStub(ThemeListInterface::class);
+        $themeList->method('getAllEnabled')->willReturn([
+            'Vendor/missing-theme' => ['path' => '/src/theme/missing', 'parent_code' => null],
+        ]);
+
+        $magentoModuleList = $this->createStub(MagentoModuleList::class);
+        $magentoModuleList->method('getNames')->willReturn(['Vendor_Present', 'Vendor_Missing']);
+
+        $directoryList = $this->createStub(DirectoryList::class);
+        $directoryList->method('getPath')->willReturn(self::ROOT);
+
+        $driver = $this->createStub(DriverInterface::class);
+        $driver->method('isDirectory')->willReturnCallback(
+            static fn(string $path): bool => $path === '/src/Vendor/Present'
+        );
+        $driver->method('fileGetContents')->willReturnCallback(
+            fn(string $path): string => str_contains($path, 'schema') ? $this->schemaJson : ''
+        );
+        $driver->method('filePutContents')->willReturnCallback(function (string $path, string $data): int {
+            $this->writes[$path] = $data;
+            return strlen($data);
+        });
+
+        $formatter = $this->createStub(FormatterInterface::class);
+        $formatter->method('format')->willReturn('<?php return [];');
+
+        $state = $this->createStub(State::class);
+        $state->method('getMode')->willReturn('production');
+
+        $moduleDirReader = $this->createStub(ModuleDirReader::class);
+        $moduleDirReader->method('getModuleDir')->willReturn('/module/etc');
+
+        $manager = new ConfigManager(
+            $moduleList,
+            $themeList,
+            $magentoModuleList,
+            $directoryList,
+            $driver,
+            $formatter,
+            $state,
+            $moduleDirReader,
+            $this->createStub(LoggerInterface::class),
+            $this->createStub(ContractFileRefresher::class)
+        );
+
+        try {
+            $manager->generate();
+            $this->fail('Expected ContractSourceMissingException');
+        } catch (ContractSourceMissingException $e) {
+            $this->assertSame('CONTRACT_SOURCE_MISSING', $e->getErrorCode());
+            $this->assertStringContainsString('CONTRACT_SOURCE_MISSING', $e->getMessage());
+            $this->assertStringContainsString('Vendor_Missing', $e->getMessage());
+            $this->assertStringContainsString('/src/Vendor/Missing', $e->getMessage());
+            $this->assertStringContainsString('Vendor/missing-theme', $e->getMessage());
+            $this->assertSame(
+                [
+                    'Vendor_Missing' => '/src/Vendor/Missing',
+                    'Vendor/missing-theme' => '/src/theme/missing',
+                ],
+                $e->getMissingSources()
+            );
+        }
+
+        $this->assertSame([], $this->writes);
+    }
+
+    public function testGenerateDiscoversEnabledModulesAndThemesFromAppEtcConfigAndFilesystemWithoutDatabase(): void
+    {
+        $sandbox = dirname(__DIR__, 6) . '/.claude-tmp/no-db-contract-' . bin2hex(random_bytes(6));
+        mkdir($sandbox . '/app/etc', 0o775, true);
+
+        try {
+            $enabledModuleDir = $sandbox . '/app/code/Acme/Enabled';
+            $disabledModuleDir = $sandbox . '/app/code/Acme/Disabled';
+            $baseThemeDir = $sandbox . '/app/design/frontend/Acme/base';
+            $childThemeDir = $sandbox . '/app/design/frontend/Acme/child';
+
+            foreach ([$enabledModuleDir, $disabledModuleDir] as $modDir) {
+                mkdir($modDir . '/etc', 0o775, true);
+                file_put_contents(
+                    $modDir . '/etc/mage_obsidian_compatibility.xml',
+                    '<?xml version="1.0"?><config><features><compatibility>true</compatibility></features></config>'
+                );
+            }
+
+            mkdir($baseThemeDir . '/etc', 0o775, true);
+            file_put_contents($baseThemeDir . '/theme.xml', '<theme><title>Base</title></theme>');
+            file_put_contents(
+                $baseThemeDir . '/etc/mage_obsidian_compatibility.xml',
+                '<?xml version="1.0"?><config><features><compatibility>true</compatibility></features></config>'
+            );
+
+            mkdir($childThemeDir, 0o775, true);
+            file_put_contents(
+                $childThemeDir . '/theme.xml',
+                '<theme><title>Child</title><parent>Acme/base</parent></theme>'
+            );
+            file_put_contents(
+                $childThemeDir . '/mage_obsidian_compatibility.xml',
+                '<?xml version="1.0"?><config><features><compatibility>true</compatibility></features></config>'
+            );
+
+            file_put_contents(
+                $sandbox . '/app/etc/config.php',
+                "<?php return ['modules' => ['MageObsidian_ModernFrontend' => 1, 'Acme_Enabled' => 1, 'Acme_Disabled' => 0]];"
+            );
+
+            $modernFrontendSrc = dirname(__DIR__, 3);
+            $registrar = new class (
+                [
+                    'MageObsidian_ModernFrontend' => $modernFrontendSrc,
+                    'Acme_Enabled' => $enabledModuleDir,
+                    'Acme_Disabled' => $disabledModuleDir,
+                ],
+                [
+                    'frontend/Acme/base' => $baseThemeDir,
+                    'frontend/Acme/child' => $childThemeDir,
+                ]
+            ) implements ComponentRegistrarInterface {
+                public function __construct(
+                    private readonly array $modules,
+                    private readonly array $themes
+                ) {
+                }
+
+                public function getPaths($type): array
+                {
+                    return match ($type) {
+                        ComponentRegistrar::MODULE => $this->modules,
+                        ComponentRegistrar::THEME => $this->themes,
+                        default => [],
+                    };
+                }
+
+                public function getPath($type, $componentName): ?string
+                {
+                    return $this->getPaths($type)[$componentName] ?? null;
+                }
+            };
+
+            $directoryList = new DirectoryList($sandbox);
+            $fileDriver = new FileDriver();
+            $fileReader = new FileReader($directoryList, new DriverPool(), new ConfigFilePool());
+            $validationState = $this->createStub(ValidationStateInterface::class);
+            $validationState->method('isValidationRequired')->willReturn(false);
+            $unusedMagentoModuleList = $this->createMock(MagentoModuleList::class);
+            $unusedMagentoModuleList->expects($this->never())->method('getNames');
+
+            $moduleLoader = new ObsidianModuleLoader(
+                $registrar,
+                $unusedMagentoModuleList,
+                $fileDriver,
+                new Parser(),
+                $validationState,
+                $this->createStub(ParserFactory::class),
+                $this->createStub(LoggerInterface::class),
+                $fileReader
+            );
+
+            $themePackageFactory = $this->createStub(ThemePackageFactory::class);
+            $themePackageFactory->method('create')->willReturnCallback(
+                static fn(string $key, string $path): ThemePackage => new ThemePackage($key, $path)
+            );
+            $themePackageList = new ThemePackageList($registrar, $themePackageFactory);
+
+            $themeLoader = new ObsidianThemeLoader(
+                $registrar,
+                $unusedMagentoModuleList,
+                $fileDriver,
+                new Parser(),
+                $validationState,
+                $this->createStub(ParserFactory::class),
+                $this->createStub(LoggerInterface::class),
+                $themePackageList,
+                null,
+                $fileReader
+            );
+
+            $state = $this->createStub(State::class);
+            $state->method('getMode')->willReturn('production');
+            $moduleDirReader = $this->createStub(ModuleDirReader::class);
+            $moduleDirReader->method('getModuleDir')->willReturn($modernFrontendSrc . '/etc');
+
+            $manager = new ConfigManager(
+                new ObsidianModuleList($moduleLoader),
+                new ObsidianThemeList($themeLoader),
+                $unusedMagentoModuleList,
+                $directoryList,
+                $fileDriver,
+                new PhpFormatter(),
+                $state,
+                $moduleDirReader,
+                $this->createStub(LoggerInterface::class),
+                new ContractFileRefresher(),
+                $fileReader
+            );
+
+            $generated = $manager->generate();
+
+            $this->assertArrayHasKey('Acme_Enabled', $generated['modules']);
+            $this->assertArrayNotHasKey('Acme_Disabled', $generated['modules']);
+            $this->assertSame(['MageObsidian_ModernFrontend', 'Acme_Enabled'], $generated['allModules']);
+            $this->assertSame(
+                ['src' => $baseThemeDir, 'parent' => null],
+                $generated['themes']['Acme/base']
+            );
+            $this->assertSame(
+                ['src' => $childThemeDir, 'parent' => 'Acme/base'],
+                $generated['themes']['Acme/child']
+            );
+            $this->assertTrue($manager->hasValidConfig());
+        } finally {
+            exec('rm -rf ' . escapeshellarg($sandbox));
+        }
+    }
+
     /**
      * @param array<string, array> $modules
      * @param array<string, array> $themes
@@ -440,6 +681,7 @@ class ConfigManagerTest extends TestCase
         });
         $driver->method('stat')->willReturnCallback(fn(string $path): array => ['mtime' => $this->mtime]);
         $driver->method('isExists')->willReturn($existing);
+        $driver->method('isDirectory')->willReturn(true);
         $driver->method('fileGetContents')->willReturnCallback(
             fn(string $path): string => str_contains($path, 'schema') ? $this->schemaJson : ''
         );

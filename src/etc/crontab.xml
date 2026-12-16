@@ -8,6 +8,11 @@
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="urn:magento:framework:Cron/etc/crontab.xsd">
     <group id="default">
+        <job name="mage_obsidian_cms_delta_pending"
+             instance="MageObsidian\ModernFrontend\Cron\CompilePendingCmsDelta"
+             method="execute">
+            <schedule>* * * * *</schedule>
+        </job>
         <job name="mage_obsidian_cms_delta"
              instance="MageObsidian\ModernFrontend\Cron\RegenerateCmsDelta"
              method="execute">

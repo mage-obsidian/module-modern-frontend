@@ -11,9 +11,12 @@ namespace MageObsidian\ModernFrontend\Service\Csp;
 
 use Magento\Framework\App\Cache\StateInterface;
 use Magento\Framework\App\Request\Http;
+use Magento\Framework\ObjectManager\ResetAfterRequestInterface;
+use MageObsidian\ModernFrontend\Api\EdgeCacheCapabilitiesInterface;
 use MageObsidian\ModernFrontend\Model\Csp\BlockPolicyFrames;
+use MageObsidian\ModernFrontend\Service\Checkout\ShellGate;
 
-class ResponseCacheability
+class ResponseCacheability implements ResetAfterRequestInterface
 {
     private const string PAGE_CACHE_TYPE = 'full_page';
 
@@ -24,7 +27,9 @@ class ResponseCacheability
     public function __construct(
         private readonly StateInterface $cacheState,
         private readonly Http $request,
-        private readonly BlockPolicyFrames $frames
+        private readonly BlockPolicyFrames $frames,
+        private readonly ?EdgeCacheCapabilitiesInterface $edgeCapabilities = null,
+        private readonly ?ShellGate $shellGate = null
     ) {
     }
 
@@ -47,6 +52,24 @@ class ResponseCacheability
             return false;
         }
 
-        return $this->layoutCacheable !== false || $this->request->getFullActionName() === self::ESI_ACTION;
+        if ($this->request->getFullActionName() === self::ESI_ACTION) {
+            return $this->edgeCapabilities === null || $this->edgeCapabilities->supportsEsi();
+        }
+
+        if ($this->shellGate !== null && $this->shellGate->isCheckoutRequest($this->request)) {
+            return $this->shellGate->isCacheable($this->request) && $this->layoutCacheable !== false;
+        }
+
+        return $this->layoutCacheable !== false;
+    }
+
+    public function reset(): void
+    {
+        $this->layoutCacheable = null;
+    }
+
+    public function _resetState(): void
+    {
+        $this->reset();
     }
 }

@@ -25,13 +25,9 @@
             </argument>
         </arguments>
     </virtualType>
-    <type name="Magento\Framework\View\Asset\ConfigInterface">
-        <plugin name="mageObsidian_skipMinifyHtmlForObsidianThemes"
-                type="MageObsidian\ModernFrontend\Plugin\View\Asset\MinifyHtmlThemePlugin"/>
-    </type>
-    <type name="MageObsidian\ModernFrontend\Plugin\View\Asset\MinifyHtmlThemePlugin">
+    <type name="MageObsidian\ModernFrontend\Framework\Module\Manager">
         <arguments>
-            <argument name="design" xsi:type="object">Magento\Framework\View\DesignInterface\Proxy</argument>
+            <argument name="themes" xsi:type="object">Magento\Framework\View\Design\Theme\FlyweightFactory</argument>
         </arguments>
     </type>
     <type name="Magento\Theme\Controller\Result\AsyncCssPlugin">
@@ -46,23 +42,81 @@
     </type>
     <type name="Magento\Csp\Model\CompositePolicyCollector">
         <plugin name="mageObsidian_applyRecommendedCspPolicy"
-                type="MageObsidian\ModernFrontend\Plugin\Csp\ApplyRecommendedPolicy"/>
+                type="MageObsidian\ModernFrontend\Plugin\Csp\ApplyRecommendedPolicy"
+                sortOrder="10"/>
+        <plugin name="mageObsidian_enforceCspHashBudget"
+                type="MageObsidian\ModernFrontend\Plugin\Csp\EnforceCspHashBudget"
+                sortOrder="20"/>
     </type>
     <type name="Magento\Csp\Model\Collector\ConfigCollector">
         <plugin name="mageObsidian_applyStrictInlinePolicy"
                 type="MageObsidian\ModernFrontend\Plugin\Csp\ApplyStrictInlinePolicy"/>
     </type>
+    <type name="MageObsidian\ModernFrontend\Plugin\Csp\ApplyStrictInlinePolicy">
+        <arguments>
+            <argument name="cspHandles" xsi:type="object">MageObsidian\ModernFrontend\Service\Csp\CspHandleReader</argument>
+            <argument name="renderContext" xsi:type="object">MageObsidian\ModernFrontend\Service\RenderContext</argument>
+        </arguments>
+    </type>
     <type name="Magento\Csp\Helper\InlineUtil">
         <plugin name="mageObsidian_authorizeCacheableScriptsByHash"
-                type="MageObsidian\ModernFrontend\Plugin\Csp\AuthorizeCacheableScriptsByHash"/>
+                type="MageObsidian\ModernFrontend\Plugin\Csp\AuthorizeCacheableScriptsByHash"
+                sortOrder="10"/>
+        <plugin name="mageObsidian_authorizeUncacheableStylesByNonce"
+                type="MageObsidian\ModernFrontend\Plugin\Csp\AuthorizeUncacheableStylesByNonce"
+                sortOrder="20"/>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Plugin\Csp\AuthorizeCacheableScriptsByHash">
+        <arguments>
+            <argument name="renderContext" xsi:type="object">MageObsidian\ModernFrontend\Service\RenderContext</argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Plugin\Csp\AuthorizeUncacheableStylesByNonce">
+        <arguments>
+            <argument name="renderContext" xsi:type="object">MageObsidian\ModernFrontend\Service\RenderContext</argument>
+        </arguments>
     </type>
     <type name="Magento\Framework\View\Layout">
         <plugin name="mageObsidian_recordLayoutCacheability"
                 type="MageObsidian\ModernFrontend\Plugin\Csp\RecordLayoutCacheability"/>
+        <plugin name="mageObsidian_unwindBlockCacheFramesOnOutput"
+                type="MageObsidian\ModernFrontend\Plugin\Csp\ScopeBlockCachePolicies"/>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Plugin\Csp\RecordLayoutCacheability">
+        <arguments>
+            <argument name="renderContext" xsi:type="object">MageObsidian\ModernFrontend\Service\RenderContext</argument>
+        </arguments>
     </type>
     <type name="Magento\Framework\App\PageCache\Kernel">
         <plugin name="mageObsidian_keepPoliciesWithBuiltinPageCache"
                 type="MageObsidian\ModernFrontend\Plugin\Csp\KeepPoliciesWithBuiltinPageCache"/>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Plugin\Csp\KeepPoliciesWithBuiltinPageCache">
+        <arguments>
+            <argument name="edgeCapabilities" xsi:type="object">MageObsidian\ModernFrontend\Api\EdgeCacheCapabilitiesInterface</argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Service\Csp\ResponseCacheability">
+        <arguments>
+            <argument name="edgeCapabilities" xsi:type="object">MageObsidian\ModernFrontend\Api\EdgeCacheCapabilitiesInterface</argument>
+            <argument name="shellGate" xsi:type="object">MageObsidian\ModernFrontend\Service\Checkout\ShellGate</argument>
+        </arguments>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Service\Checkout\ShellGate">
+        <arguments>
+            <argument name="scopeConfig" xsi:type="object">Magento\Framework\App\Config\ScopeConfigInterface</argument>
+            <argument name="storeManager" xsi:type="object">Magento\Store\Model\StoreManagerInterface</argument>
+        </arguments>
+    </type>
+    <type name="Magento\Cms\Model\Template\Filter">
+        <plugin name="mageObsidian_secureInlineStyles"
+                type="MageObsidian\ModernFrontend\Plugin\Cms\SecureInlineStyles"
+                sortOrder="200"/>
+    </type>
+    <type name="MageObsidian\ModernFrontend\ViewModel\ViteResolver">
+        <arguments>
+            <argument name="urlBuilder" xsi:type="object">Magento\Framework\UrlInterface</argument>
+        </arguments>
     </type>
     <type name="MageObsidian\ModernFrontend\Service\Csp\PaymentPages">
         <arguments>
@@ -81,5 +135,23 @@
     <type name="Magento\Framework\View\Page\Config">
         <plugin name="mageObsidian_nonBlockingHeadIncludes"
                 type="MageObsidian\ModernFrontend\Plugin\View\Page\Config\NonBlockingIncludes"/>
+    </type>
+    <type name="Magento\Customer\CustomerData\SectionPoolInterface">
+        <plugin name="mageObsidian_filterObsidianSections"
+                type="MageObsidian\ModernFrontend\Plugin\CustomerData\FilterObsidianSections"/>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Plugin\CustomerData\FilterObsidianSections">
+        <arguments>
+            <argument name="obsidianOnlySections" xsi:type="array"/>
+        </arguments>
+    </type>
+    <type name="Magento\Framework\Session\SessionStartChecker">
+        <plugin name="mageObsidian_skipCookielessSectionLoadSession"
+                type="MageObsidian\ModernFrontend\Plugin\Session\SkipCookielessSectionLoadSession"/>
+    </type>
+    <type name="MageObsidian\ModernFrontend\Plugin\Session\SkipCookielessSectionLoadSession">
+        <arguments>
+            <argument name="sessionConfig" xsi:type="object">Magento\Framework\Session\Config\ConfigInterface\Proxy</argument>
+        </arguments>
     </type>
 </config>

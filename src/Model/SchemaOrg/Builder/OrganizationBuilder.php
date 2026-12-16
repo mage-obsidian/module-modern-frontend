@@ -17,7 +17,7 @@ class OrganizationBuilder
 
     public function build(array $data): array
     {
-        $name = $this->text($data['name'] ?? null);
+        $name = $this->plainText($data['name'] ?? null);
         $url = $this->text($data['url'] ?? null);
         if ($name === null || $url === null) {
             return [];
@@ -38,7 +38,7 @@ class OrganizationBuilder
             $node['logo'] = $logo;
         }
 
-        $description = $this->text($data['description'] ?? null);
+        $description = $this->plainText($data['description'] ?? null);
         if ($description !== null) {
             $node['description'] = $description;
         }

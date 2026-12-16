@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace MageObsidian\ModernFrontend\Model\SchemaOrg\Builder;
 
+use MageObsidian\ModernFrontend\Model\SchemaOrg\HtmlTextExtractor;
+
 /**
  * Builds a `BreadcrumbList` schema.org node from an ordered list of crumbs.
  *
@@ -31,7 +33,7 @@ class BreadcrumbListBuilder
         $position = 1;
 
         foreach ($crumbs as $crumb) {
-            $name = (string)($crumb['name'] ?? '');
+            $name = HtmlTextExtractor::extract((string)($crumb['name'] ?? ''));
             if ($name === '') {
                 continue;
             }

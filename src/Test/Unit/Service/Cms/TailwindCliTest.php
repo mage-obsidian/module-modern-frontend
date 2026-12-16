@@ -12,6 +12,7 @@ namespace MageObsidian\ModernFrontend\Test\Unit\Service\Cms;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\Filesystem\DirectoryList;
 use Magento\Framework\Exception\FileSystemException;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Filesystem\Driver\File;
 use Magento\Framework\Phrase;
 use MageObsidian\ModernFrontend\Service\Cms\TailwindCli;
@@ -32,6 +33,9 @@ class TailwindCliTest extends TestCase
     private ScopeConfigInterface&Stub $scopeConfig;
     private File&Stub $fileDriver;
     private LoggerInterface&Stub $logger;
+    private string $sandbox = '';
+    private string $root = '';
+    private string $outside = '';
     private string $binary = '';
 
     protected function setUp(): void
@@ -39,27 +43,58 @@ class TailwindCliTest extends TestCase
         $this->scopeConfig = $this->createStub(ScopeConfigInterface::class);
         $this->fileDriver = $this->createStub(File::class);
         $this->logger = $this->createStub(LoggerInterface::class);
+
+        $repoRoot = is_dir(dirname(__DIR__, 7) . '/packages') ? dirname(__DIR__, 7) : dirname(__DIR__, 5);
+        $base = $repoRoot . '/.claude-tmp';
+        if (!is_dir($base)) {
+            mkdir($base, 0o775, true);
+        }
+        $this->sandbox = $base . '/tailwind-cli-' . bin2hex(random_bytes(6));
+        $this->root = $this->sandbox . '/magento';
+        $this->outside = $this->sandbox . '/outside';
+        mkdir($this->root . '/bin', 0o775, true);
+        mkdir($this->root . '/var', 0o775, true);
+        mkdir($this->outside, 0o775, true);
+        $this->root = (string)realpath($this->root);
+        $this->outside = (string)realpath($this->outside);
     }
 
     protected function tearDown(): void
     {
-        if ($this->binary !== '' && is_file($this->binary)) {
-            unlink($this->binary);
+        if ($this->sandbox !== '' && is_dir($this->sandbox)) {
+            $this->removeDir($this->sandbox);
         }
+    }
+
+    private function removeDir(string $dir): void
+    {
+        foreach (scandir($dir) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dir . '/' . $entry;
+            if (is_link($path) || !is_dir($path)) {
+                unlink($path);
+                continue;
+            }
+            $this->removeDir($path);
+        }
+        rmdir($dir);
     }
 
     private function cli(): TailwindCli
     {
         $directoryList = $this->createStub(DirectoryList::class);
-        $directoryList->method('getRoot')->willReturn('/magento');
-        $directoryList->method('getPath')->willReturn('/magento/var');
+        $directoryList->method('getRoot')->willReturn($this->root);
+        $directoryList->method('getPath')->willReturn($this->root . '/var');
 
         return new TailwindCli($this->scopeConfig, $directoryList, $this->fileDriver, $this->logger);
     }
 
     private function binary(int $mode): string
     {
-        $this->binary = (string)tempnam(sys_get_temp_dir(), 'tailwind');
+        $this->binary = $this->root . '/bin/tailwindcss';
+        file_put_contents($this->binary, "#!/bin/sh\n");
         chmod($this->binary, $mode);
         $this->scopeConfig->method('getValue')->willReturn($this->binary);
         $this->fileDriver->method('isExists')->willReturn(true);
@@ -71,8 +106,8 @@ class TailwindCliTest extends TestCase
     private function cliRunning(Process $process): TailwindCli
     {
         $directoryList = $this->createStub(DirectoryList::class);
-        $directoryList->method('getRoot')->willReturn('/magento');
-        $directoryList->method('getPath')->willReturn('/magento/var');
+        $directoryList->method('getRoot')->willReturn($this->root);
+        $directoryList->method('getPath')->willReturn($this->root . '/var');
 
         return new class ($this->scopeConfig, $directoryList, $this->fileDriver, $this->logger, $process) extends TailwindCli {
             public function __construct(
@@ -96,21 +131,78 @@ class TailwindCliTest extends TestCase
     {
         $this->scopeConfig->method('getValue')->willReturn(null);
 
-        $this->assertSame('/magento/bin/tailwindcss', $this->cli()->getBinaryPath());
+        $this->assertSame($this->root . '/bin/tailwindcss', $this->cli()->getBinaryPath());
     }
 
     public function testAConfiguredRelativePathIsResolvedFromTheRoot(): void
     {
         $this->scopeConfig->method('getValue')->willReturn('tools/tw');
 
-        $this->assertSame('/magento/tools/tw', $this->cli()->getBinaryPath());
+        $this->assertSame($this->root . '/tools/tw', $this->cli()->getBinaryPath());
     }
 
-    public function testAConfiguredAbsolutePathIsUsedAsGiven(): void
+    public function testAConfiguredAbsolutePathInsideTheRootIsResolvedViaRealpath(): void
     {
-        $this->scopeConfig->method('getValue')->willReturn('/opt/tailwindcss');
+        mkdir($this->root . '/tools', 0o775, true);
+        $inside = $this->root . '/tools/tw';
+        file_put_contents($inside, "#!/bin/sh\n");
+        $this->scopeConfig->method('getValue')->willReturn($this->root . '/bin/../tools/tw');
 
-        $this->assertSame('/opt/tailwindcss', $this->cli()->getBinaryPath());
+        $this->assertSame($inside, $this->cli()->getBinaryPath());
+    }
+
+    public function testRejectsConfiguredAbsolutePathOutsideMagentoRoot(): void
+    {
+        $outsideBin = $this->outside . '/tailwindcss';
+        file_put_contents($outsideBin, "#!/bin/sh\n");
+        $this->scopeConfig->method('getValue')->willReturn($outsideBin);
+
+        $this->expectException(LocalizedException::class);
+        $this->expectExceptionMessage('outside the Magento root');
+        $this->cli()->getBinaryPath();
+    }
+
+    public function testRejectsParentTraversalEscapingMagentoRoot(): void
+    {
+        $this->scopeConfig->method('getValue')->willReturn('../outside/tailwindcss');
+
+        $this->expectException(LocalizedException::class);
+        $this->expectExceptionMessage('outside the Magento root');
+        $this->cli()->getBinaryPath();
+    }
+
+    public function testRejectsNonExistentParentTraversalEscapingMagentoRoot(): void
+    {
+        $this->scopeConfig->method('getValue')->willReturn('nonexistent/../../outside/tailwindcss');
+
+        $this->expectException(LocalizedException::class);
+        $this->expectExceptionMessage('outside the Magento root');
+        $this->cli()->getBinaryPath();
+    }
+
+    public function testRejectsSymlinkEscapingMagentoRoot(): void
+    {
+        $outsideBin = $this->outside . '/tailwindcss';
+        file_put_contents($outsideBin, "#!/bin/sh\n");
+        chmod($outsideBin, 0o755);
+        symlink($outsideBin, $this->root . '/bin/tailwindcss');
+        $this->scopeConfig->method('getValue')->willReturn(null);
+
+        $this->expectException(LocalizedException::class);
+        $this->expectExceptionMessage('outside the Magento root');
+        $this->cli()->getBinaryPath();
+    }
+
+    public function testAcceptsSymlinkPointingToTargetInsideMagentoRoot(): void
+    {
+        mkdir($this->root . '/tools', 0o775, true);
+        $target = $this->root . '/tools/tailwindcss-linux-x64';
+        file_put_contents($target, "#!/bin/sh\n");
+        chmod($target, 0o755);
+        symlink($target, $this->root . '/bin/tailwindcss');
+        $this->scopeConfig->method('getValue')->willReturn(null);
+
+        $this->assertSame($target, $this->cli()->getBinaryPath());
     }
 
     public function testIsNotAvailableWhenTheBinaryIsMissing(): void

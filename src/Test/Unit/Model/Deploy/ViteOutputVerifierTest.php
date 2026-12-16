@@ -14,6 +14,8 @@ use Magento\Deploy\Package\LocaleResolver;
 use Magento\Deploy\Package\Package;
 use Magento\Deploy\Package\PackageFactory;
 use Magento\Framework\App\Filesystem\DirectoryList;
+use Magento\Framework\Exception\LocalizedException;
+use Magento\Framework\Filesystem\Driver\File as FileDriver;
 use Magento\Framework\Filesystem\DriverInterface;
 use MageObsidian\ModernFrontend\Api\ConfigManagerInterface;
 use MageObsidian\ModernFrontend\Model\Deploy\DeployTargets;
@@ -373,6 +375,140 @@ class ViteOutputVerifierTest extends TestCase
         );
     }
 
+    public function testVerifyManifestsPassesWhenAllEntriesImportsDynamicImportsCssAndAssetsExist(): void
+    {
+        $verifier = $this->verifier(
+            built: [
+                '.vite/manifest.json',
+                'entry.js',
+                'chunks/shared.js',
+                'chunks/lazy.js',
+                'css/style.css',
+                'fonts/inter.woff2',
+            ],
+            published: [],
+            manifest: [
+                'entry.ts' => [
+                    'file' => 'entry.js',
+                    'imports' => ['_shared.js'],
+                    'dynamicImports' => ['lazy.ts'],
+                    'css' => ['css/style.css'],
+                    'assets' => ['fonts/inter.woff2'],
+                ],
+                '_shared.js' => [
+                    'file' => 'chunks/shared.js',
+                    'imports' => ['entry.ts'],
+                ],
+                'lazy.ts' => [
+                    'file' => 'chunks/lazy.js',
+                ],
+            ]
+        );
+
+        $this->assertSame([], $verifier->verifyManifests());
+        $verifier->assertValidPrebuilt();
+    }
+
+    public function testVerifyManifestsReportsMissingReachableChunksCssAndAssets(): void
+    {
+        $verifier = $this->verifier(
+            built: ['.vite/manifest.json', 'entry.js'],
+            published: [],
+            manifest: [
+                'entry.ts' => [
+                    'file' => 'entry.js',
+                    'imports' => ['_shared.js'],
+                    'dynamicImports' => ['lazy.ts'],
+                    'css' => ['css/missing.css'],
+                    'assets' => ['fonts/missing.woff2'],
+                ],
+                '_shared.js' => [
+                    'file' => 'chunks/missing-shared.js',
+                ],
+            ]
+        );
+
+        $errors = $verifier->verifyManifests();
+
+        $this->assertSame(
+            [
+                self::THEME => [
+                    'css/missing.css',
+                    'fonts/missing.woff2',
+                    'lazy.ts',
+                    'chunks/missing-shared.js',
+                ],
+            ],
+            $errors
+        );
+
+        $this->expectException(LocalizedException::class);
+        $this->expectExceptionMessage('MageObsidian/default');
+        $verifier->assertValidPrebuilt();
+    }
+
+    public function testVerifyManifestsRejectsPathTraversalAndSymlinksEscapingGeneratedDir(): void
+    {
+        $base = dirname(__DIR__, 7) . '/.claude-tmp';
+        if (!is_dir($base)) {
+            mkdir($base, 0o775, true);
+        }
+        $sandbox = $base . '/verifier-traversal-' . bin2hex(random_bytes(6));
+        $parentGen = $sandbox . '/parent/web/generated';
+        $childGen = $sandbox . '/child/web/generated';
+        mkdir($parentGen, 0o775, true);
+        mkdir($childGen . '/.vite', 0o775, true);
+
+        try {
+            file_put_contents($parentGen . '/escaped.js', 'export default 1;');
+            file_put_contents($childGen . '/local.js', 'export default 2;');
+            symlink($parentGen . '/escaped.js', $childGen . '/symlinked.js');
+            file_put_contents(
+                $childGen . '/.vite/manifest.json',
+                json_encode([
+                    'main' => [
+                        'file' => 'local.js',
+                        'imports' => ['_symlink', '../parent/web/generated/escaped.js'],
+                        'css' => ['../outside.css'],
+                    ],
+                    '_symlink' => [
+                        'file' => 'symlinked.js',
+                    ],
+                ], JSON_THROW_ON_ERROR)
+            );
+
+            $configManager = $this->createStub(ConfigManagerInterface::class);
+            $configManager->method('get')->willReturn([
+                'themes' => [
+                    'Acme/child' => ['src' => $sandbox . '/child', 'parent' => 'Acme/parent'],
+                ],
+            ]);
+            $directoryList = $this->createStub(DirectoryList::class);
+            $directoryList->method('getPath')->willReturn($sandbox . '/pub/static');
+
+            $realVerifier = new ViteOutputVerifier(
+                $configManager,
+                $directoryList,
+                new FileDriver(),
+                $this->realTargets(['en_US'])
+            );
+
+            $errors = $realVerifier->verifyManifests();
+            $this->assertSame(
+                [
+                    'Acme/child' => [
+                        '../outside.css',
+                        '../parent/web/generated/escaped.js',
+                        'symlinked.js',
+                    ],
+                ],
+                $errors
+            );
+        } finally {
+            exec('rm -rf ' . escapeshellarg($sandbox));
+        }
+    }
+
     private static function hashOf(string $content): string
     {
         return 'sha384-' . base64_encode(hash('sha384', $content, true));
@@ -472,9 +608,14 @@ class ViteOutputVerifierTest extends TestCase
         );
 
         $driver->method('isExists')->willReturnCallback(
-            static function (string $path) use ($published, $publishedPerLocale, $sourceDir, $manifest): bool {
+            static function (string $path) use ($built, $directories, $published, $publishedPerLocale, $sourceDir, $manifest): bool {
                 if ($path === $sourceDir . '/.vite/manifest.json') {
                     return $manifest !== null;
+                }
+                foreach ($built ?? [] as $builtFile) {
+                    if ($path === $sourceDir . '/' . $builtFile && !in_array($builtFile, $directories, true)) {
+                        return true;
+                    }
                 }
                 foreach ($publishedPerLocale ?? ['en_US' => $published] as $locale => $files) {
                     $base = self::ROOT . '/pub/static/frontend/' . self::THEME . '/' . $locale . '/generated/';

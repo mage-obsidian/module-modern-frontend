@@ -67,6 +67,14 @@
             <exclude>src/Test/Unit/Controller/Cms/CssTest.php</exclude>
             <exclude>src/Test/Unit/Model/Deploy/ConsoleOutputProviderTest.php</exclude>
             <exclude>src/Test/Unit/Plugin/Deploy/Model/ModePluginTest.php</exclude>
+            <exclude>src/Test/Unit/Setup/RecurringDataTest.php</exclude>
+            <exclude>src/Test/Unit/Plugin/View/Design/FileResolution/Fallback/StaticFilePluginTest.php</exclude>
+            <exclude>src/Test/Unit/Observer/Cms/RegenerateDeltaTest.php</exclude>
+            <exclude>src/Test/Unit/Service/Cms/PendingDeltaTest.php</exclude>
+            <exclude>src/Test/Unit/Cron/CompilePendingCmsDeltaTest.php</exclude>
+            <exclude>src/Test/Unit/Service/ModuleList/LoaderTest.php</exclude>
+            <exclude>src/Test/Unit/Service/Dev/ModuleCoverageProviderTest.php</exclude>
+            <exclude>src/Test/Unit/Model/SchemaOrg/PriceRangeProvidersTest.php</exclude>
         </testsuite>
     </testsuites>
 </phpunit>

@@ -37,6 +37,10 @@ use MageObsidian\ModernFrontend\Model\SchemaOrg\Builder\WebPageBuilder;
 use MageObsidian\ModernFrontend\Model\SchemaOrg\Builder\WebSiteBuilder;
 use MageObsidian\ModernFrontend\Model\SchemaOrg\CurrentPageSchemaProvider;
 use MageObsidian\ModernFrontend\Model\SchemaOrg\PageTypeResolver;
+use MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRange\BundlePriceRangeProvider;
+use MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRange\ConfigurablePriceRangeProvider;
+use MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRange\GroupedPriceRangeProvider;
+use MageObsidian\ModernFrontend\Model\SchemaOrg\PriceRange\SimplePriceRangeProvider;
 use MageObsidian\ModernFrontend\Model\SchemaOrg\SchemaOrgConfig;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -160,7 +164,14 @@ class CurrentPageSchemaProviderTest extends TestCase
             new WebSiteBuilder(),
             new WebPageBuilder(),
             new BreadcrumbListBuilder(),
-            new ProductBuilder(),
+            new ProductBuilder([
+                'simple' => new SimplePriceRangeProvider($this->priceCurrency),
+                'virtual' => new SimplePriceRangeProvider($this->priceCurrency),
+                'downloadable' => new SimplePriceRangeProvider($this->priceCurrency),
+                'configurable' => new ConfigurablePriceRangeProvider($this->priceCurrency),
+                'grouped' => new GroupedPriceRangeProvider($this->priceCurrency),
+                'bundle' => new BundlePriceRangeProvider($this->priceCurrency),
+            ]),
             $this->priceCurrency
         );
     }
@@ -906,5 +917,77 @@ class CurrentPageSchemaProviderTest extends TestCase
         $node = $this->findNode($this->provider->getCurrentPageNodes(), 'Product');
 
         $this->assertSame('Warm hoodie. • Machine wash. Bold & dry.', $node['description']);
+    }
+
+    public function testPreservesRawLessThanComparisonsInProductDescription(): void
+    {
+        $product = $this->buildProduct([
+            'short_description' => '<p>Fits laptops 5 < 10 kg and thickness < 2 cm.</p>',
+        ]);
+
+        $this->logoPathResolver->method('getPath')->willReturn(null);
+        $this->catalogData->method('getBreadcrumbPath')->willReturn([]);
+        $this->catalogData->method('getProduct')->willReturn($product);
+        $this->imageHelper->method('init')->willReturnSelf();
+        $this->imageHelper->method('getUrl')->willReturn('');
+
+        $node = $this->findNode($this->provider->getCurrentPageNodes(), 'Product');
+
+        $this->assertSame('Fits laptops 5 < 10 kg and thickness < 2 cm.', $node['description']);
+    }
+
+    public function testOmitsOfferWhenProductPriceIsNotVisibleOrZero(): void
+    {
+        $hiddenProduct = $this->createMock(Product::class);
+        $hiddenProduct->method('getName')->willReturn('Restricted Tote');
+        $hiddenProduct->method('getSku')->willReturn('RESTRICT-1');
+        $hiddenProduct->method('getProductUrl')->willReturn('https://acme.test/restricted');
+        $hiddenProduct->method('getFinalPrice')->willReturn(99.0);
+        $hiddenProduct->method('getData')->willReturnCallback(
+            static fn(string $key = '') => $key === 'can_show_price' ? false : ''
+        );
+
+        $this->logoPathResolver->method('getPath')->willReturn(null);
+        $this->catalogData->method('getBreadcrumbPath')->willReturn([]);
+        $this->catalogData->method('getProduct')->willReturn($hiddenProduct);
+        $this->imageHelper->method('init')->willReturnSelf();
+        $this->imageHelper->method('getUrl')->willReturn('');
+
+        $node = $this->findNode($this->provider->getCurrentPageNodes(), 'Product');
+
+        $this->assertNotNull($node);
+        $this->assertArrayNotHasKey('offers', $node);
+    }
+
+    public function testOmitsOfferWhenMsrpHidesProductPrice(): void
+    {
+        $msrpProduct = $this->buildProduct();
+        $msrpPrice = new class {
+            public function canApplyMsrp(object $product): bool
+            {
+                return true;
+            }
+
+            public function isMinimalPriceLessMsrp(object $product): bool
+            {
+                return true;
+            }
+        };
+        $priceInfo = $this->createMock(PriceInfoBase::class);
+        $priceInfo->method('getPrice')->willReturnCallback(
+            static fn(string $code) => $code === 'msrp_price' ? $msrpPrice : null
+        );
+        $msrpProduct->method('getPriceInfo')->willReturn($priceInfo);
+
+        $this->logoPathResolver->method('getPath')->willReturn(null);
+        $this->catalogData->method('getBreadcrumbPath')->willReturn([]);
+        $this->catalogData->method('getProduct')->willReturn($msrpProduct);
+        $this->imageHelper->method('init')->willReturnSelf();
+        $this->imageHelper->method('getUrl')->willReturn('');
+
+        $node = $this->findNode($this->provider->getCurrentPageNodes(), 'Product');
+
+        $this->assertNotNull($node);
+        $this->assertArrayNotHasKey('offers', $node);
     }
 }

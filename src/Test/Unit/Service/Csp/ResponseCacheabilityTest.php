@@ -11,8 +11,12 @@ namespace MageObsidian\ModernFrontend\Test\Unit\Service\Csp;
 
 use Magento\Framework\App\Cache\StateInterface;
 use Magento\Framework\App\Request\Http;
+use MageObsidian\ModernFrontend\Api\EdgeCacheCapabilitiesInterface;
+use MageObsidian\ModernFrontend\Model\Config\ConfigProvider;
 use MageObsidian\ModernFrontend\Model\Csp\BlockPolicyFrames;
+use MageObsidian\ModernFrontend\Service\Checkout\ShellGate;
 use MageObsidian\ModernFrontend\Service\Csp\ResponseCacheability;
+use MageObsidian\ModernFrontend\Service\Theme\ObsidianThemeDetector;
 use PHPUnit\Framework\TestCase;
 
 class ResponseCacheabilityTest extends TestCase
@@ -93,10 +97,58 @@ class ResponseCacheabilityTest extends TestCase
         $this->assertFalse($cacheability->mayBeStored());
     }
 
+    public function testEsiBlockRespectsEdgeEsiCapabilityAndCheckoutRoutesThroughShellGate(): void
+    {
+        $noEsi = $this->createStub(EdgeCacheCapabilitiesInterface::class);
+        $noEsi->method('supportsEsi')->willReturn(false);
+        $cacheabilityNoEsi = $this->cacheability(action: 'page_cache_block_esi', edge: $noEsi);
+        $this->assertFalse($cacheabilityNoEsi->mayBeStored());
+
+        $withEsi = $this->createStub(EdgeCacheCapabilitiesInterface::class);
+        $withEsi->method('supportsEsi')->willReturn(true);
+        $cacheabilityWithEsi = $this->cacheability(action: 'page_cache_block_esi', edge: $withEsi);
+        $this->assertTrue($cacheabilityWithEsi->mayBeStored());
+
+        $detector = $this->createStub(ObsidianThemeDetector::class);
+        $detector->method('isActive')->willReturn(true);
+
+        $configDisabled = $this->createStub(ConfigProvider::class);
+        $configDisabled->method('isCheckoutShellCacheable')->willReturn(false);
+
+        $checkoutReq = $this->createStub(Http::class);
+        $checkoutReq->method('isGet')->willReturn(true);
+        $checkoutReq->method('getPathInfo')->willReturn('/checkout/');
+        $checkoutReq->method('getFullActionName')->willReturn('__');
+
+        $cacheState = $this->createStub(StateInterface::class);
+        $cacheState->method('isEnabled')->willReturn(true);
+
+        $nonShellCheckout = new ResponseCacheability(
+            $cacheState,
+            $checkoutReq,
+            $this->frames,
+            null,
+            new ShellGate($configDisabled, $checkoutReq, $detector)
+        );
+        $this->assertFalse($nonShellCheckout->mayBeStored());
+
+        $configEnabled = $this->createStub(ConfigProvider::class);
+        $configEnabled->method('isCheckoutShellCacheable')->willReturn(true);
+        $shellCheckout = new ResponseCacheability(
+            $cacheState,
+            $checkoutReq,
+            $this->frames,
+            null,
+            new ShellGate($configEnabled, $checkoutReq, $detector)
+        );
+        $this->assertTrue($shellCheckout->mayBeStored());
+    }
+
     private function cacheability(
         bool $pageCache = true,
         string $method = 'GET',
-        string $action = 'catalog_category_view'
+        string $action = 'catalog_category_view',
+        ?EdgeCacheCapabilitiesInterface $edge = null
     ): ResponseCacheability {
         $cacheState = $this->createStub(StateInterface::class);
         $cacheState->method('isEnabled')->willReturnCallback(
@@ -108,6 +160,6 @@ class ResponseCacheabilityTest extends TestCase
         $request->method('isHead')->willReturn($method === 'HEAD');
         $request->method('getFullActionName')->willReturn($action);
 
-        return new ResponseCacheability($cacheState, $request, $this->frames);
+        return new ResponseCacheability($cacheState, $request, $this->frames, $edge);
     }
 }

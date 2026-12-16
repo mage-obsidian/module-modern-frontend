@@ -85,6 +85,17 @@ class SectionPrefetchRuntimeTest extends TestCase
         $this->assertSame($scripts[0], $scripts[1]);
     }
 
+    public function testIncludesRequiredSectionsInConfigWhenProvided(): void
+    {
+        $renderer = $this->createStub(SecureHtmlRenderer::class);
+        $renderer->method('renderTag')->willReturn('<script>code</script>');
+
+        $block = $this->buildBlock(['cart', 'obsidian-checkout'], $renderer, ['obsidian-checkout', '']);
+
+        $this->assertSame(['obsidian-checkout'], $block->getRequiredSections());
+        $this->assertStringContainsString('"requiredSections":["obsidian-checkout"]', $this->render($block));
+    }
+
     private function render(SectionPrefetchRuntime $block): string
     {
         $method = new \ReflectionMethod($block, '_toHtml');
@@ -92,8 +103,11 @@ class SectionPrefetchRuntimeTest extends TestCase
         return (string)$method->invoke($block);
     }
 
-    private function buildBlock(mixed $sections, ?SecureHtmlRenderer $renderer = null): SectionPrefetchRuntime
-    {
+    private function buildBlock(
+        mixed $sections,
+        ?SecureHtmlRenderer $renderer = null,
+        mixed $requiredSections = null
+    ): SectionPrefetchRuntime {
         $moduleReader = $this->createStub(Reader::class);
         $moduleReader->method('getModuleDir')->willReturn(__DIR__ . '/../../../view');
 
@@ -102,12 +116,17 @@ class SectionPrefetchRuntimeTest extends TestCase
         $context = $this->createStub(Context::class);
         $context->method('getUrlBuilder')->willReturn($urlBuilder);
 
+        $data = ['sections' => $sections];
+        if ($requiredSections !== null) {
+            $data['required_sections'] = $requiredSections;
+        }
+
         return new SectionPrefetchRuntime(
             $context,
             new PageConfigRenderer(),
             $renderer ?? $this->createStub(SecureHtmlRenderer::class),
             new RuntimeScriptReader($moduleReader),
-            ['sections' => $sections]
+            $data
         );
     }
 }

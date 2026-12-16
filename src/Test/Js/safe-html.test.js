@@ -4,7 +4,13 @@
 // SPDX-License-Identifier: MIT
 // @vitest-environment happy-dom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { sanitizeHtml } from "../../view/frontend/web/js/safe-html.ts";
+import {
+    sanitizeHtml,
+    registerSafeHtmlProfile,
+    resetSafeHtmlProfiles,
+    hasSafeHtmlProfile,
+    safeHtmlRules,
+} from "../../view/frontend/web/js/safe-html.ts";
 
 const PAGE_URL = "https://shop.test/catalog/page.html";
 
@@ -71,6 +77,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    resetSafeHtmlProfiles();
     vi.restoreAllMocks();
 });
 
@@ -208,7 +215,7 @@ describe("sanitizeHtml: attributes", () => {
         expect(element.dataset.priceAmount).toBe("45");
     });
 
-    it.each(["id", "name", "style", "onclick", "onmouseover", "aria-hidden", "srcset", "x-data"])(
+    it.each(["id", "name", "style", "onclick", "onmouseover", "aria-controls", "srcset", "x-data"])(
         "drops the %s attribute and keeps the element",
         (attribute) => {
             const element = firstElement(`<b class="price" ${attribute}="value">bold</b>`);
@@ -217,6 +224,43 @@ describe("sanitizeHtml: attributes", () => {
             expect(element.getAttributeNames()).toEqual(["class"]);
         },
     );
+
+    it("preserves pricing, accessible table, and safe ARIA attributes", () => {
+        const host = render(
+            '<table><colgroup span="2"><col span="2"></colgroup>' +
+                '<thead><tr><th scope="col" headers="grp-1" aria-sort="ascending">Price</th></tr></thead>' +
+                '<tbody><tr><td><span data-price-type="finalPrice" data-price-amount="29.99" ' +
+                'aria-live="polite" aria-atomic="true" aria-hidden="false" aria-current="page" ' +
+                'aria-describedby="tax-note" aria-labelledby="price-col" onclick="alert(1)">$29.99</span></td></tr></tbody></table>',
+        );
+
+        const colgroup = host.querySelector("colgroup");
+        const th = host.querySelector("th");
+        const span = host.querySelector("span");
+
+        expect(colgroup.getAttribute("span")).toBe("2");
+        expect(th.getAttribute("scope")).toBe("col");
+        expect(th.getAttribute("headers")).toBe("grp-1");
+        expect(th.getAttribute("aria-sort")).toBe("ascending");
+        expect(span.getAttribute("data-price-type")).toBe("finalPrice");
+        expect(span.getAttribute("data-price-amount")).toBe("29.99");
+        expect(span.getAttribute("aria-live")).toBe("polite");
+        expect(span.getAttribute("aria-atomic")).toBe("true");
+        expect(span.getAttribute("aria-hidden")).toBe("false");
+        expect(span.getAttribute("aria-current")).toBe("page");
+        expect(span.getAttribute("aria-describedby")).toBe("tax-note");
+        expect(span.getAttribute("aria-labelledby")).toBe("price-col");
+        expect(span.hasAttribute("onclick")).toBe(false);
+    });
+
+    it("rejects out-of-range colgroup span and invalid th scope values", () => {
+        const host = render(
+            '<table><colgroup span="1001"></colgroup><tr><th scope="invalid">H</th></tr></table>',
+        );
+
+        expect(host.querySelector("colgroup").hasAttribute("span")).toBe(false);
+        expect(host.querySelector("th").hasAttribute("scope")).toBe(false);
+    });
 
     it("keeps only the classes of the platform price markup", () => {
         expect(
@@ -405,5 +449,47 @@ describe("sanitizeHtml: links", () => {
         expect(firstElement('<q cite="https://source.test/">q</q>').getAttribute("cite")).toBe(
             "https://source.test/",
         );
+    });
+});
+
+describe("sanitizeHtml: extensible profiles", () => {
+    it("applies a custom profile only when requested and leaves default baseline untouched", () => {
+        const unregister = registerSafeHtmlProfile("catalog", {
+            allowedTags: ["figure", "figcaption", "script"],
+            allowedClasses: ["catalog-badge"],
+            globalAttributes: ["data-sku", "onclick"],
+            tagAttributes: {
+                a: {
+                    "data-track": safeHtmlRules.asAuthored,
+                    href: safeHtmlRules.asAuthored,
+                },
+            },
+        });
+
+        expect(hasSafeHtmlProfile("catalog")).toBe(true);
+
+        const sample =
+            '<figure class="catalog-badge fixed" data-sku="WJ12" onclick="evil()">' +
+            '<figcaption><a href="javascript:alert(1)" data-track="pdp">Bad</a>' +
+            '<a href="/gear.html" data-track="pdp">Good</a></figcaption>' +
+            "<script>alert(1)</script></figure>";
+
+        expect(html(sample)).toBe('<a>Bad</a><a href="/gear.html">Good</a>');
+
+        const withCatalogHost = document.createElement("div");
+        withCatalogHost.append(sanitizeHtml(sample, document, "catalog"));
+        expect(withCatalogHost.innerHTML).toBe(
+            '<figure class="catalog-badge" data-sku="WJ12">' +
+                '<figcaption><a data-track="pdp">Bad</a>' +
+                '<a href="/gear.html" data-track="pdp">Good</a></figcaption></figure>',
+        );
+
+        unregister();
+        expect(hasSafeHtmlProfile("catalog")).toBe(false);
+    });
+
+    it("refuses overriding the reserved default profile", () => {
+        expect(() => registerSafeHtmlProfile("default", {})).toThrow();
+        expect(() => registerSafeHtmlProfile("  ", {})).toThrow();
     });
 });

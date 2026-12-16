@@ -1,16 +1,57 @@
 <?xml version="1.0"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+    <xs:simpleType name="nonEmptyTokenType">
+        <xs:restriction base="xs:token">
+            <xs:minLength value="1"/>
+            <xs:pattern value="\S+"/>
+        </xs:restriction>
+    </xs:simpleType>
+
+    <xs:complexType name="featuresType">
+        <xs:all>
+            <xs:element name="compatibility" type="xs:boolean" minOccurs="1" maxOccurs="1"/>
+            <xs:element name="universal" type="xs:boolean" minOccurs="0" maxOccurs="1"/>
+        </xs:all>
+    </xs:complexType>
+
+    <xs:complexType name="coveredModuleType">
+        <xs:attribute name="name" type="nonEmptyTokenType" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="coversType">
+        <xs:sequence>
+            <xs:element name="module" type="coveredModuleType" minOccurs="1" maxOccurs="unbounded"/>
+        </xs:sequence>
+    </xs:complexType>
+
+    <xs:complexType name="adoptsType">
+        <xs:attribute name="module" type="nonEmptyTokenType" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="cspHandleType">
+        <xs:attribute name="name" type="nonEmptyTokenType" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="cspType">
+        <xs:sequence>
+            <xs:element name="handle" type="cspHandleType" minOccurs="0" maxOccurs="unbounded"/>
+        </xs:sequence>
+    </xs:complexType>
+
     <xs:element name="config">
         <xs:complexType>
             <xs:sequence>
-                <xs:element name="features">
-                    <xs:complexType>
-                        <xs:sequence>
-                            <xs:element name="compatibility" type="xs:boolean" minOccurs="1" maxOccurs="1"/>
-                            <xs:element name="universal" type="xs:boolean" minOccurs="0" maxOccurs="1"/>
-                        </xs:sequence>
-                    </xs:complexType>
-                </xs:element>
+                <xs:choice minOccurs="0" maxOccurs="unbounded">
+                    <xs:element name="covers" type="coversType"/>
+                    <xs:element name="adopts" type="adoptsType"/>
+                    <xs:element name="csp" type="cspType"/>
+                </xs:choice>
+                <xs:element name="features" type="featuresType" minOccurs="1" maxOccurs="1"/>
+                <xs:choice minOccurs="0" maxOccurs="unbounded">
+                    <xs:element name="covers" type="coversType"/>
+                    <xs:element name="adopts" type="adoptsType"/>
+                    <xs:element name="csp" type="cspType"/>
+                </xs:choice>
             </xs:sequence>
         </xs:complexType>
     </xs:element>

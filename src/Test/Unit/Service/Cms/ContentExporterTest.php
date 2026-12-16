@@ -19,7 +19,9 @@ use Magento\Cms\Model\ResourceModel\Page\CollectionFactory as PageCollectionFact
 use Magento\Framework\App\Filesystem\DirectoryList;
 use Magento\Framework\Filesystem\Driver\File;
 use MageObsidian\ModernFrontend\Service\Cms\ContentExporter;
+use MageObsidian\ModernFrontend\Service\Cms\ContentSourceInterface;
 use PHPUnit\Framework\TestCase;
+use UnexpectedValueException;
 
 /**
  * What the export leaves behind is the baseline the runtime measures against,
@@ -53,8 +55,12 @@ class ContentExporterTest extends TestCase
      * @param array<int, array{string, string, bool}> $pages
      * @param array<int, array{string, string, bool}> $blocks
      */
-    private function exporter(array $pages, array $blocks = [], array $ignored = []): ContentExporter
-    {
+    private function exporter(
+        array $pages,
+        array $blocks = [],
+        array $ignored = [],
+        array $sources = []
+    ): ContentExporter {
         $directoryList = $this->createStub(DirectoryList::class);
         $directoryList->method('getPath')->willReturn('/var');
 
@@ -63,7 +69,8 @@ class ContentExporterTest extends TestCase
             $this->collectionFactory(BlockCollectionFactory::class, BlockCollection::class, Block::class, $blocks),
             $directoryList,
             $this->fileDriver,
-            $ignored
+            $ignored,
+            $sources
         );
     }
 
@@ -163,5 +170,36 @@ class ContentExporterTest extends TestCase
         $exporter = $this->exporter([['home', '<div class="pagebuilder-column p-4"></div>', false]], [], ['pagebuilder-']);
 
         $this->assertSame(['p-4'], $exporter->export()['candidates']);
+    }
+
+    public function testExtractsCandidatesAndExportsFilesFromInjectedContentSourcesPool(): void
+    {
+        $dynamicBlocks = new class implements ContentSourceInterface {
+            public function extract(): iterable
+            {
+                return [
+                    'promo-hero' => '<section class="rounded-xl shadow-md">Hero</section>',
+                    'skipped-banner' => null,
+                ];
+            }
+        };
+
+        $exporter = $this->exporter([], [], [], ['dynamic_blocks' => $dynamicBlocks]);
+
+        $this->assertSame(['rounded-xl', 'shadow-md'], $exporter->collectCandidates());
+
+        $result = $exporter->export();
+        $this->assertSame(1, $result['dynamic_blocks']);
+        $this->assertSame(1, $result['skipped']);
+        $this->assertSame(['rounded-xl', 'shadow-md'], $result['candidates']);
+    }
+
+    public function testRejectsInvalidContentSourceInPool(): void
+    {
+        $exporter = $this->exporter([], [], [], ['broken' => new \stdClass()]);
+
+        $this->expectException(UnexpectedValueException::class);
+
+        $exporter->collectCandidates();
     }
 }

@@ -2,31 +2,14 @@
 //
 // SPDX-FileCopyrightText: 2024 Jeanmarcos Juarez
 // SPDX-License-Identifier: MIT
-/**
- * `createSectionStore` — a generic factory that mirrors a set of server-pushed,
- * versioned "sections" into a reactive Pinia store backed by localStorage.
- *
- * This is the domain-agnostic mechanism: parse/select/merge sections, persist
- * them, and (re)load from a server endpoint, re-hydrating when a version cookie
- * moves. It knows nothing about WHICH endpoint/cookie/storage key an integration
- * uses — a binding passes those in. The Magento customer-data adapter is one
- * such binding (see `customer-data.ts`), but anyone can create their own.
- *
- * Read-mostly by design: when a native producer already owns the canonical
- * localStorage store and broadcasts updates, this only mirrors it (Full Page
- * Cache stays safe — section data lives in localStorage, refreshed from a
- * never-cached endpoint, never baked into cached HTML). When there is no native
- * producer, this store owns persistence itself.
- *
- * Opt-in: importing a store built with this factory loads Pinia and activates
- * the shared instance; components that never import it pay nothing.
- */
 import { ref } from 'vue';
 import { defineStore } from 'pinia';
+import * as sectionCore from 'mage-obsidian/runtime/sectionStoreCore.ts';
 import {
     selectSection,
     mergeSections,
     patchSection,
+    isSectionStale,
     buildSectionLoadUrl,
     readCookie,
     needsHydration,
@@ -40,12 +23,14 @@ import {
     stampSectionSession,
     extendSectionSession,
     createSessionMarker,
+    parseSectionStorage,
+    partitionSections,
     type SectionData,
     type SectionMap,
     type SectionStorage,
     type TransientSections,
 } from 'mage-obsidian/runtime/sectionStoreCore.ts';
-import { siteConfig, writeCookie } from 'mage-obsidian/runtime/cookies.ts';
+import { SITE_CONFIG_ELEMENT_ID, siteConfig, writeCookie } from 'mage-obsidian/runtime/cookies.ts';
 import { ensureSharedPinia } from 'MageObsidian_ModernFrontend::js/store';
 import {
     bindRehydrateOnRestore,
@@ -54,37 +39,209 @@ import {
 import events from 'MageObsidian_ModernFrontend::js/events';
 import { LifecycleEvent, type SectionEvent } from 'mage-obsidian/runtime/lifecycleEvents.ts';
 
+export type RequestDecorator = (init: RequestInit, url: string) => RequestInit | void;
+
+type SectionVersionMap = Record<string, string>;
+
+interface ExtendedStorageKeys {
+    sections: string;
+    version: string;
+    website: string;
+    session: string;
+    expires: string;
+    sectionVersions: string;
+}
+
+interface DecoratorScope {
+    __MAGE_OBSIDIAN_REQUEST_DECORATORS__?: RequestDecorator[];
+}
+
+function decoratorRegistry(
+    scope: DecoratorScope = globalThis as unknown as DecoratorScope,
+): RequestDecorator[] {
+    if (!Array.isArray(scope.__MAGE_OBSIDIAN_REQUEST_DECORATORS__)) {
+        scope.__MAGE_OBSIDIAN_REQUEST_DECORATORS__ = [];
+    }
+    return scope.__MAGE_OBSIDIAN_REQUEST_DECORATORS__;
+}
+
+function normalizeHeaders(headers: HeadersInit | undefined): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!headers) {
+        return out;
+    }
+    if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+        headers.forEach((value, key) => {
+            out[key] = value;
+        });
+        return out;
+    }
+    if (Array.isArray(headers)) {
+        for (const [key, value] of headers) {
+            out[key] = value;
+        }
+        return out;
+    }
+    for (const [key, value] of Object.entries(headers)) {
+        if (value !== undefined) {
+            out[key] = String(value);
+        }
+    }
+    return out;
+}
+
+export function registerRequestDecorator(decorator: RequestDecorator): () => void {
+    if (typeof sectionCore.registerRequestDecorator === 'function') {
+        return sectionCore.registerRequestDecorator(decorator);
+    }
+    const list = decoratorRegistry();
+    list.push(decorator);
+    return () => {
+        const index = list.indexOf(decorator);
+        if (index !== -1) {
+            list.splice(index, 1);
+        }
+    };
+}
+
+export function clearRequestDecorators(): void {
+    if (typeof sectionCore.clearRequestDecorators === 'function') {
+        sectionCore.clearRequestDecorators();
+        return;
+    }
+    decoratorRegistry().length = 0;
+}
+
+function decorateRequestInit(baseInit: RequestInit, url: string): RequestInit {
+    if (typeof sectionCore.applyRequestDecorators === 'function') {
+        return sectionCore.applyRequestDecorators(baseInit, url);
+    }
+    let current: RequestInit = {
+        ...baseInit,
+        headers: normalizeHeaders(baseInit.headers),
+    };
+    const snapshot = Array.from(decoratorRegistry());
+    for (const decorator of snapshot) {
+        const next = decorator(current, url);
+        if (next && typeof next === 'object') {
+            current = {
+                ...current,
+                ...next,
+                headers:
+                    next.headers !== undefined
+                        ? {
+                              ...normalizeHeaders(current.headers),
+                              ...normalizeHeaders(next.headers),
+                          }
+                        : current.headers,
+            };
+        }
+    }
+    return current;
+}
+
+function readConfiguredStoreBaseUrl(): string {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+        return '';
+    }
+    const raw = document.getElementById(SITE_CONFIG_ELEMENT_ID)?.textContent;
+    if (typeof raw !== 'string' || raw === '') {
+        return '';
+    }
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        if (
+            parsed &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
+            (parsed as { version?: unknown }).version === 2 &&
+            typeof (parsed as { baseUrl?: unknown }).baseUrl === 'string'
+        ) {
+            return (parsed as { baseUrl: string }).baseUrl;
+        }
+        return '';
+    } catch {
+        return '';
+    }
+}
+
+function parseVersionRecord(raw: string | null): SectionVersionMap {
+    if (typeof raw !== 'string' || raw === '') {
+        return {};
+    }
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return {};
+        }
+        const out: SectionVersionMap = {};
+        for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'string') {
+                out[k] = v;
+            }
+        }
+        return out;
+    } catch {
+        return {};
+    }
+}
+
+function clearTransientTabStorage(keys: ExtendedStorageKeys, transient: TransientSections | null): void {
+    if (!transient) {
+        return;
+    }
+    for (const key of [keys.sections, keys.version, keys.session, keys.sectionVersions]) {
+        transient.storage.removeItem(key);
+    }
+}
+
+function checkTransientDesynced(
+    storage: SectionStorage,
+    keys: ExtendedStorageKeys,
+    transient: TransientSections,
+    currentVer: string,
+): boolean {
+    const raw = transient.storage.getItem(keys.sections);
+    if (raw === null || Object.keys(parseSectionStorage(raw)).length === 0) {
+        return false;
+    }
+    const sharedMarker = storage.getItem(keys.session) ?? '';
+    const tabMarker = transient.storage.getItem(keys.session) ?? '';
+    if (
+        (sharedMarker !== '' && tabMarker !== sharedMarker) ||
+        (sharedMarker === '' && tabMarker !== '')
+    ) {
+        return true;
+    }
+    const sharedVer = storage.getItem(keys.version) ?? '';
+    const tabVer = transient.storage.getItem(keys.version) ?? '';
+    if (sharedVer !== '' && tabVer !== sharedVer) {
+        return true;
+    }
+    if (currentVer !== '' && tabVer !== '' && tabVer !== currentVer) {
+        return true;
+    }
+    return false;
+}
+
 export interface SectionStoreConfig {
-    /** Unique Pinia store id. */
     id: string;
-    /** Section-load endpoint (e.g. 'customer/section/load/'). */
     endpoint: string;
-    /** localStorage key holding the sections JSON. */
     storageKey: string;
-    /** localStorage key holding the last synced version. */
     versionKey: string;
-    /** Cookie name advertising the current version. */
     versionCookie: string;
-    /** Space-separated jQuery document events that signal an update. */
     reloadEvents?: string;
-    /** Session marker cookie (e.g. 'mage-cache-sessid'); its absence invalidates
-     *  all sections on login/logout. Omit to disable. */
     sessionCookie?: string;
-    /** Per-section freshness window; 0 disables the time-based backstop. */
     lifetimeSeconds?: number;
-    /** Sections eligible for time-based expiry (the rest never age out). */
     expirableSections?: string[];
     sessionLifetimeSeconds?: number;
     sessionSections?: string[];
+    requiredSections?: string[];
+    baseUrl?: string;
 }
 
-// Minimal shape of the global jQuery used only for Magento's document events;
-// the legacy library is not a typed dependency of this stack.
 type JQueryLike = (target: unknown) => { on(events: string, handler: () => void): void };
 
-/**
- * Build a reactive, server-synced section store.
- */
 export function createSectionStore(config: SectionStoreConfig) {
     const {
         id,
@@ -98,20 +255,23 @@ export function createSectionStore(config: SectionStoreConfig) {
         sessionCookie = '',
         sessionLifetimeSeconds = 0,
         sessionSections = [],
+        requiredSections = [],
+        baseUrl,
     } = config;
 
-    // Activate the shared Pinia before any component calls the store.
     ensureSharedPinia();
 
-    const storageKeys = {
+    const storageKeys: ExtendedStorageKeys = {
         sections: storageKey,
         version: versionKey,
         website: `${storageKey}-website`,
         session: `${storageKey}-session`,
         expires: `${storageKey}-expires`,
+        sectionVersions: `${versionKey}-map`,
     };
     const discarded: SectionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
     let sessionRenewed = false;
+    let sectionVersions: SectionVersionMap = {};
 
     function documentCookies(): string {
         return typeof document !== 'undefined' ? document.cookie : '';
@@ -144,7 +304,11 @@ export function createSectionStore(config: SectionStoreConfig) {
     }
 
     function renewSession(): void {
-        clearSectionStorage(localStorage, storageKeys, tabSections());
+        const transient = tabSections();
+        clearSectionStorage(localStorage, storageKeys, transient);
+        localStorage.removeItem(storageKeys.sectionVersions);
+        clearTransientTabStorage(storageKeys, transient);
+        sectionVersions = {};
         stampSectionSession(localStorage, storageKeys, createSessionMarker());
         extendSectionSession(localStorage, storageKeys, sessionLifetimeSeconds, nowSeconds());
         armSessionCookie();
@@ -155,8 +319,49 @@ export function createSectionStore(config: SectionStoreConfig) {
         return sectionScope(siteConfig());
     }
 
+    function resolvedBaseUrl(): string {
+        if (typeof baseUrl === 'string' && baseUrl !== '') {
+            return baseUrl;
+        }
+        const configured = readConfiguredStoreBaseUrl();
+        return configured !== '' ? configured : '/';
+    }
+
+    function cookieVersion(): string {
+        return readCookie(typeof document !== 'undefined' ? document.cookie : '', versionCookie);
+    }
+
+    function loadVersionMap(loaded: SectionMap, transient: TransientSections | null): SectionVersionMap {
+        if (typeof sectionCore.readSectionVersions === 'function') {
+            return sectionCore.readSectionVersions(localStorage, storageKeys, loaded, transient);
+        }
+        const sharedFallback = localStorage.getItem(storageKeys.version) ?? '';
+        const storedShared = parseVersionRecord(localStorage.getItem(storageKeys.sectionVersions));
+        const storedTab = transient
+            ? parseVersionRecord(transient.storage.getItem(storageKeys.sectionVersions))
+            : {};
+        const tabFallback = transient ? (transient.storage.getItem(storageKeys.version) ?? '') : '';
+        const tabNames = transient?.names ?? [];
+        const out: SectionVersionMap = {};
+        for (const name of Object.keys(loaded)) {
+            if (tabNames.includes(name)) {
+                if (Object.prototype.hasOwnProperty.call(storedTab, name)) {
+                    out[name] = storedTab[name];
+                } else if (tabFallback !== '') {
+                    out[name] = tabFallback;
+                }
+            } else if (Object.prototype.hasOwnProperty.call(storedShared, name)) {
+                out[name] = storedShared[name];
+            } else if (sharedFallback !== '') {
+                out[name] = sharedFallback;
+            }
+        }
+        return out;
+    }
+
     function readStorage(): SectionMap {
         if (typeof localStorage === 'undefined') {
+            sectionVersions = {};
             return {};
         }
         try {
@@ -164,19 +369,20 @@ export function createSectionStore(config: SectionStoreConfig) {
                 renewSession();
                 return {};
             }
-            return readScopedSections(localStorage, storageKeys, currentScope(), tabSections());
+            const transient = tabSections();
+            const currentVer = cookieVersion();
+            if (transient && checkTransientDesynced(localStorage, storageKeys, transient, currentVer)) {
+                clearTransientTabStorage(storageKeys, transient);
+            }
+            const loaded = readScopedSections(localStorage, storageKeys, currentScope(), transient);
+            sectionVersions = loadVersionMap(loaded, transient);
+            return loaded;
         } catch {
+            sectionVersions = {};
             return {};
         }
     }
 
-    /** The current version the producer advertises via cookie. */
-    function cookieVersion(): string {
-        return readCookie(typeof document !== 'undefined' ? document.cookie : '', versionCookie);
-    }
-
-    // Session-scoped; Magento deletes it on login/logout, and its absence next
-    // load is what triggers invalidation.
     function armSessionCookie(): void {
         if (!sessionCookie || typeof document === 'undefined' || typeof localStorage === 'undefined') {
             return;
@@ -186,7 +392,21 @@ export function createSectionStore(config: SectionStoreConfig) {
             return;
         }
         const https = typeof location !== 'undefined' && location.protocol === 'https:';
-        writeCookie(sessionCookie, marker, { secure: siteConfig() ? undefined : https, domain: '' });
+        writeCookie(sessionCookie, marker, { secure: siteConfig() ? undefined : https });
+    }
+
+    function ensureSessionCookieArmed(): void {
+        if (!sessionCookie || typeof document === 'undefined' || typeof localStorage === 'undefined') {
+            return;
+        }
+        let marker = localStorage.getItem(storageKeys.session) ?? '';
+        if (marker === '') {
+            marker = createSessionMarker();
+            stampSectionSession(localStorage, storageKeys, marker);
+        }
+        if (sessionRenewed || readCookie(documentCookies(), sessionCookie) !== marker) {
+            armSessionCookie();
+        }
     }
 
     function readSyncedVersion(): string {
@@ -196,22 +416,41 @@ export function createSectionStore(config: SectionStoreConfig) {
         return localStorage.getItem(versionKey) ?? '';
     }
 
-    /**
-     * Persist the mirrored sections so the next page load starts warm. Only a
-     * full reload (all sections) stamps the version as fully-synced; a partial
-     * reload leaves the marker behind so other invalidated sections still
-     * re-hydrate next load.
-     */
-    function writeStorage(sections: SectionMap, syncedVersion?: string): void {
+    function writeStorage(sections: SectionMap, syncedVersion?: string, currentVer?: string): void {
         if (typeof localStorage === 'undefined') {
             return;
         }
         try {
-            writeScopedSections(localStorage, storageKeys, sections, currentScope(), syncedVersion, tabSections());
+            const transient = tabSections();
+            writeScopedSections(localStorage, storageKeys, sections, currentScope(), syncedVersion, transient);
+            const sharedVers: SectionVersionMap = {};
+            const tabVers: SectionVersionMap = {};
+            const tabNames = transient?.names ?? [];
+            for (const [name, ver] of Object.entries(sectionVersions)) {
+                (tabNames.includes(name) ? tabVers : sharedVers)[name] = ver;
+            }
+            localStorage.setItem(storageKeys.sectionVersions, JSON.stringify(sharedVers));
+            if (transient) {
+                const [, sessionOnly] = partitionSections(sections, tabNames);
+                if (Object.keys(sessionOnly).length > 0) {
+                    const marker = localStorage.getItem(storageKeys.session) ?? '';
+                    if (marker !== '') {
+                        transient.storage.setItem(storageKeys.session, marker);
+                    }
+                    const tabStamp = syncedVersion ?? currentVer;
+                    if (tabStamp !== undefined) {
+                        transient.storage.setItem(storageKeys.version, tabStamp);
+                    }
+                    transient.storage.setItem(storageKeys.sectionVersions, JSON.stringify(tabVers));
+                } else {
+                    for (const key of [storageKeys.version, storageKeys.session, storageKeys.sectionVersions]) {
+                        transient.storage.removeItem(key);
+                    }
+                }
+            }
             extendSectionSession(localStorage, storageKeys, sessionLifetimeSeconds, nowSeconds());
         } catch {
-            // Storage may be full or unavailable (private mode); the in-memory
-            // snapshot still works for this page.
+            return;
         }
     }
 
@@ -219,12 +458,10 @@ export function createSectionStore(config: SectionStoreConfig) {
         const sections = ref<SectionMap>(readStorage());
         let subscribed = false;
 
-        /** Re-read the canonical store after the producer updates it. */
         function sync(): void {
             sections.value = readStorage();
         }
 
-        /** A single section (e.g. 'cart', 'customer', 'wishlist'), or null. */
         function section(name: string): SectionData | null {
             return selectSection(sections.value, name);
         }
@@ -234,22 +471,23 @@ export function createSectionStore(config: SectionStoreConfig) {
         }
 
         async function fetchSections(url: string): Promise<unknown> {
-            const response = await fetch(url, {
-                credentials: 'same-origin',
-                headers: { 'X-Requested-With': 'XMLHttpRequest' },
-            });
+            const init = decorateRequestInit(
+                {
+                    credentials: 'same-origin',
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                },
+                url,
+            );
+            const response = await fetch(url, init);
 
             return response.ok ? await response.json() : null;
         }
 
-        /**
-         * Explicitly (re)load sections from the never-cached endpoint and merge
-         * the result. An empty `names` reloads all sections. A response the page
-         * already put in flight for exactly these sections is used instead of a
-         * second request.
-         */
         async function reload(names: string[] = [], options: { force?: boolean } = {}): Promise<void> {
-            const url = buildSectionLoadUrl(endpoint, names, { forceNewTimestamp: options.force ?? true });
+            const url = buildSectionLoadUrl(endpoint, names, {
+                baseUrl: resolvedBaseUrl(),
+                forceNewTimestamp: options.force ?? true,
+            });
             const prefetched = takeSectionPrefetch(names);
             await events.dispatch(LifecycleEvent.SectionReloadBefore, { names } satisfies SectionEvent);
             try {
@@ -258,14 +496,32 @@ export function createSectionStore(config: SectionStoreConfig) {
                     await events.dispatch(LifecycleEvent.SectionReloadFailed, { names } satisfies SectionEvent);
                     return;
                 }
-                sections.value = mergeSections(sections.value, incoming);
-                writeStorage(sections.value, names.length === 0 ? cookieVersion() : undefined);
+                const currentVer = cookieVersion();
+                const merged = mergeSections(sections.value, incoming);
+                if (names.length === 0) {
+                    const nextVersions: SectionVersionMap = {};
+                    for (const key of Object.keys(merged)) {
+                        nextVersions[key] = currentVer;
+                    }
+                    sectionVersions = nextVersions;
+                    sessionRenewed = false;
+                } else {
+                    const nextVersions: SectionVersionMap = { ...sectionVersions };
+                    for (const key of Object.keys(incoming)) {
+                        if (selectSection(merged, key)) {
+                            nextVersions[key] = currentVer;
+                        }
+                    }
+                    sectionVersions = nextVersions;
+                }
+                sections.value = merged;
+                ensureSessionCookieArmed();
+                writeStorage(sections.value, names.length === 0 ? currentVer : undefined, currentVer);
                 await events.dispatch(LifecycleEvent.SectionReloadAfter, {
                     names,
                     changed: Object.keys(incoming),
                 } satisfies SectionEvent);
             } catch {
-                // Keep the current snapshot; section data is never page-critical.
                 await events.dispatch(LifecycleEvent.SectionReloadFailed, { names } satisfies SectionEvent);
             }
         }
@@ -287,72 +543,94 @@ export function createSectionStore(config: SectionStoreConfig) {
             }, {});
         }
 
-        // Merges rather than replaces, so a rollback owns the sections it captured
-        // and nothing else: one failed mutation cannot undo another's result.
-
         function restore(previous: SectionMap): void {
             sections.value = mergeSections(sections.value, previous);
         }
 
-        /**
-         * Whether the stored snapshot predates the version the server advertises.
-         * A partial reload refreshes the sections it names and leaves the marker
-         * behind, so the rest stay readable but out of date — a consumer that acts
-         * on their contents (rather than just displaying them) has to know.
-         */
-        function isStale(): boolean {
-            return needsHydration(sections.value, readSyncedVersion(), cookieVersion(), sessionSections);
+        function isNamedSectionStale(name: string, current: string = cookieVersion()): boolean {
+            const target = selectSection(sections.value, name);
+            if (!target) {
+                return true;
+            }
+            if (current !== '' && sectionVersions[name] !== current) {
+                return true;
+            }
+            if (
+                lifetimeSeconds > 0 &&
+                expirableSections.includes(name) &&
+                isSectionStale(target, lifetimeSeconds, nowSeconds())
+            ) {
+                return true;
+            }
+            return false;
         }
 
-        /**
-         * Hydrate from the server on first use when the cache is empty or the
-         * version has moved. A no-op on steady-state loads, so warm pages stay
-         * request-free. As a backstop, expirable sections that have aged past
-         * their lifetime are reloaded too — this catches server-side changes the
-         * version cookie misses (it only moves on POST), e.g. a cart section that
-         * outlived its quote after the PHP session expired.
-         */
+        function isStale(sectionName?: string): boolean {
+            const current = cookieVersion();
+            if (typeof sectionName === 'string' && sectionName !== '') {
+                return isNamedSectionStale(sectionName, current);
+            }
+            if (requiredSections.some((name) => isNamedSectionStale(name, current))) {
+                return true;
+            }
+            if (current === '') {
+                return false;
+            }
+            const presentNames = Object.keys(sections.value);
+            if (presentNames.length === 0) {
+                return true;
+            }
+            const synced = readSyncedVersion();
+            if (synced !== '' && synced !== current) {
+                return true;
+            }
+            return presentNames.some((name) => sectionVersions[name] !== current);
+        }
+
+        function missingRequiredSections(current: string): string[] {
+            return requiredSections.filter((name) => isNamedSectionStale(name, current));
+        }
+
         function hydrate(): void {
-            if (sessionRenewed) {
+            const current = cookieVersion();
+            const missingRequired = missingRequiredSections(current);
+            if (current === '') {
                 sessionRenewed = false;
-                // Armed again once the response has landed: a section load that
-                // opens a fresh PHP session answers with a deletion of this very
-                // marker, so arming only beforehand leaves it gone. The next page
-                // would then read a flipped session, empty the store a second
-                // time, and blank every island fed by it until the refetch
-                // returned.
-                void reload([]).then(armSessionCookie);
+                if (missingRequired.length > 0) {
+                    void reload(missingRequired);
+                }
                 return;
             }
-            if (isStale()) {
-                reload([]);
+            if (sessionRenewed) {
+                sessionRenewed = false;
+                void reload([]);
+                return;
+            }
+            if (needsHydration(sections.value, readSyncedVersion(), current, sessionSections)) {
+                void reload([]);
+                return;
+            }
+            if (missingRequired.length > 0) {
+                void reload(missingRequired);
                 return;
             }
             const expired = expiredSectionNames(
                 sections.value,
                 lifetimeSeconds,
                 expirableSections,
-                Math.floor(Date.now() / 1000),
+                nowSeconds(),
             );
             if (expired.length) {
-                reload(expired);
+                void reload(expired);
             }
         }
 
-        /**
-         * Subscribe once to the producer's update broadcasts. Magento dispatches
-         * jQuery document events (not native DOM events), so we hook them through
-         * the global jQuery when present; otherwise we fall back to cross-tab
-         * `storage` events.
-         */
         function subscribe(): void {
             if (subscribed || typeof window === 'undefined') {
                 return;
             }
             subscribed = true;
 
-            // Storage first: the staleness check compares the *stored* version,
-            // so a restored page would otherwise judge its frozen copy up to date.
             const refresh = (): void => {
                 sync();
                 scheduleHydrate();
@@ -363,23 +641,23 @@ export function createSectionStore(config: SectionStoreConfig) {
             const jq = (window as unknown as { jQuery?: JQueryLike }).jQuery;
             if (typeof jq === 'function') {
                 jq(window.document).on(reloadEvents, sync);
-                return;
             }
 
             window.addEventListener('storage', (event) => {
-                if (event.key === storageKey) {
+                if (
+                    event.key === null ||
+                    event.key === storageKey ||
+                    event.key === versionKey ||
+                    event.key === storageKeys.session ||
+                    event.key === storageKeys.website ||
+                    event.key === storageKeys.sectionVersions
+                ) {
                     sync();
+                    scheduleHydrate();
                 }
             });
         }
 
-        /**
-         * Hydrate off the critical path. Section data (cart/customer/wishlist
-         * counts) is never needed for first paint, so deferring the cold-load
-         * fetch to browser idle keeps the `section/load` request out of the
-         * initial critical chain; warm loads are a no-op regardless. Falls back to
-         * a synchronous hydrate without a window (SSR/tests).
-         */
         function scheduleHydrate(): void {
             if (typeof window === 'undefined') {
                 hydrate();

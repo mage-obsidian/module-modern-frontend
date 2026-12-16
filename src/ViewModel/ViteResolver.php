@@ -9,10 +9,13 @@ declare(strict_types=1);
 
 namespace MageObsidian\ModernFrontend\ViewModel;
 
+use DOMDocument;
+use DOMElement;
 use InvalidArgumentException;
 use Magento\Framework\App\Request\Http;
 use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Locale\ResolverInterface as LocaleResolver;
+use Magento\Framework\UrlInterface;
 use Magento\Framework\View\Asset\Repository;
 use Magento\Framework\View\Element\Block\ArgumentInterface;
 use MageObsidian\ModernFrontend\Api\Data\ConfigInterface;
@@ -20,10 +23,12 @@ use MageObsidian\ModernFrontend\Model\Config\ConfigProvider;
 use MageObsidian\ModernFrontend\Service\Csp\PaymentPages;
 use MageObsidian\ModernFrontend\Service\EagerIslandRegistry;
 use MageObsidian\ModernFrontend\Service\IslandManifest;
+use MageObsidian\ModernFrontend\Service\Url\OriginExtractor;
 use MageObsidian\ModernFrontend\Service\Vue\PropsEncoder;
 use MageObsidian\ModernFrontend\Service\Vue\WhitespaceCondenser;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
+use Throwable;
 
 class ViteResolver implements ArgumentInterface
 {
@@ -56,6 +61,17 @@ class ViteResolver implements ArgumentInterface
     /** Any icon that exists; only its resolved URL's directory is used. */
     private const string ICON_PROBE = '24/solid/x-mark.svg';
 
+    private const array ALLOWED_SVG_ELEMENTS = [
+        'circle',
+        'ellipse',
+        'g',
+        'line',
+        'path',
+        'polygon',
+        'polyline',
+        'rect',
+    ];
+
     /**
      * ViteResolver constructor.
      *
@@ -75,7 +91,8 @@ class ViteResolver implements ArgumentInterface
         private readonly EagerIslandRegistry $eagerIslandRegistry,
         private readonly IslandManifest $islandManifest,
         private readonly PaymentPages $paymentPages,
-        private readonly LoggerInterface $logger
+        private readonly LoggerInterface $logger,
+        private readonly ?UrlInterface $urlBuilder = null
     ) {
     }
 
@@ -406,7 +423,7 @@ class ViteResolver implements ArgumentInterface
         if (!str_ends_with($iconName, '.svg')) {
             $iconName .= '.svg';
         }
-        $url = $this->getIconBaseUrl() . "{$size}/{$iconSet}/{$iconName}";
+        $relativeIcon = "{$size}/{$iconSet}/{$iconName}";
 
         $paint = $iconSet === self::ICON_SET_OUTLINE
             ? 'fill="none" stroke="currentColor" stroke-width="1.5"'
@@ -414,6 +431,22 @@ class ViteResolver implements ArgumentInterface
         $classAttr = $class === ''
             ? ''
             : ' class="' . htmlspecialchars($class, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '"';
+
+        if ($this->isStaticCrossOrigin()) {
+            $inlineBody = $this->resolveInlineIconBody($relativeIcon);
+            if ($inlineBody !== null) {
+                return sprintf(
+                    '<svg width="%1$s" height="%1$s" viewBox="0 0 %1$s %1$s" %2$s '
+                        . 'xmlns="http://www.w3.org/2000/svg" aria-hidden="true"%3$s>%4$s</svg>',
+                    $size,
+                    $paint,
+                    $classAttr,
+                    $inlineBody
+                );
+            }
+        }
+
+        $url = $this->getIconBaseUrl() . $relativeIcon;
 
         // No indentation or line breaks: an icon inside an island's server
         // markup is hydrated against a component that renders none, and the
@@ -451,8 +484,174 @@ class ViteResolver implements ArgumentInterface
      */
     public function getIconBaseUrl(): string
     {
+        if ($this->isStaticCrossOrigin()) {
+            return $this->getSameOriginIconBaseUrl();
+        }
+
+        return $this->rawIconBaseUrl();
+    }
+
+    public function isStaticCrossOrigin(): bool
+    {
+        return OriginExtractor::areCrossOrigin($this->resolveBaseStaticUrl(), $this->resolveBaseWebUrl());
+    }
+
+    public function getSameOriginIconBaseUrl(): string
+    {
+        $raw = $this->rawIconBaseUrl();
+        if (!$this->isStaticCrossOrigin()) {
+            return $raw;
+        }
+
+        $webBase = rtrim($this->resolveBaseWebUrl(), '/');
+        $staticBase = rtrim($this->resolveBaseStaticUrl(), '/');
+        if ($staticBase !== '' && str_starts_with($raw, $staticBase . '/')) {
+            $relative = ltrim(substr($raw, strlen($staticBase) + 1), '/');
+            $prefix = str_starts_with($relative, 'static/') ? '' : 'static/';
+
+            return ($webBase !== '' ? $webBase : '') . '/' . $prefix . $relative;
+        }
+
+        $path = (string)parse_url($raw, PHP_URL_PATH);
+        $webOrigin = OriginExtractor::extract($webBase);
+        if ($path !== '' && $webOrigin !== null) {
+            $normalizedPath = '/' . ltrim($path, '/');
+            if (!str_starts_with($normalizedPath, '/static/')) {
+                $normalizedPath = '/static' . $normalizedPath;
+            }
+
+            return $webOrigin . $normalizedPath;
+        }
+
+        return $raw;
+    }
+
+    private function rawIconBaseUrl(): string
+    {
         $probe = self::ICON_ASSET_PREFIX . self::ICON_PROBE;
 
         return substr($this->getViewFileUrl($probe), 0, -strlen(self::ICON_PROBE));
+    }
+
+    private function resolveBaseWebUrl(): string
+    {
+        if ($this->urlBuilder !== null) {
+            try {
+                $url = (string)$this->urlBuilder->getBaseUrl(['_type' => UrlInterface::URL_TYPE_WEB]);
+                if ($url !== '') {
+                    return $url;
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if ($this->request instanceof Http) {
+            $host = trim((string)$this->request->getHttpHost());
+            if ($host !== '') {
+                $scheme = $this->request->isSecure() ? 'https' : 'http';
+
+                return "{$scheme}://{$host}/";
+            }
+        }
+
+        return '';
+    }
+
+    private function resolveBaseStaticUrl(): string
+    {
+        if ($this->urlBuilder !== null) {
+            try {
+                $url = (string)$this->urlBuilder->getBaseUrl(['_type' => UrlInterface::URL_TYPE_STATIC]);
+                if ($url !== '') {
+                    return $url;
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        return $this->rawIconBaseUrl();
+    }
+
+    private function resolveInlineIconBody(string $relativeIcon): ?string
+    {
+        $sourceFile = $this->resolveIconSourceFile($relativeIcon);
+        if ($sourceFile === null) {
+            return null;
+        }
+
+        $svgContent = @file_get_contents($sourceFile);
+        if (!is_string($svgContent) || trim($svgContent) === '') {
+            return null;
+        }
+
+        $dom = new DOMDocument('1.0', 'UTF-8');
+        if (!@$dom->loadXML($svgContent, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
+            return null;
+        }
+
+        $root = $dom->documentElement;
+        if (!$root instanceof DOMElement || strtolower($root->localName) !== 'svg') {
+            return null;
+        }
+
+        $body = '';
+        foreach ($root->childNodes as $child) {
+            if ($child instanceof DOMElement) {
+                $body .= $this->serializeAllowedSvgElement($dom, $child);
+            }
+        }
+
+        return $body !== '' ? $body : null;
+    }
+
+    private function serializeAllowedSvgElement(DOMDocument $dom, DOMElement $element): string
+    {
+        $tag = strtolower($element->localName);
+        if (!in_array($tag, self::ALLOWED_SVG_ELEMENTS, true)) {
+            return '';
+        }
+
+        $clean = $dom->createElement($tag);
+        if ($element->hasAttributes()) {
+            foreach ($element->attributes as $attr) {
+                $attrName = strtolower($attr->nodeName);
+                if (str_starts_with($attrName, 'on')) {
+                    continue;
+                }
+                $clean->setAttribute($attr->nodeName, (string)preg_replace('/\s+/', ' ', trim($attr->nodeValue ?? '')));
+            }
+        }
+
+        foreach ($element->childNodes as $child) {
+            if ($child instanceof DOMElement) {
+                $serializedChild = $this->serializeAllowedSvgElement($dom, $child);
+                if ($serializedChild !== '') {
+                    $fragment = $dom->createDocumentFragment();
+                    if ($fragment->appendXML($serializedChild)) {
+                        $clean->appendChild($fragment);
+                    }
+                }
+            }
+        }
+
+        $xml = $dom->saveXML($clean);
+
+        return is_string($xml) ? (string)preg_replace('/>\s+</', '><', trim($xml)) : '';
+    }
+
+    private function resolveIconSourceFile(string $relativeIcon): ?string
+    {
+        try {
+            $asset = $this->assetRepository->createAsset(self::ICON_ASSET_PREFIX . $relativeIcon);
+            $source = (string)$asset->getSourceFile();
+            if ($source !== '' && is_file($source)) {
+                return $source;
+            }
+        } catch (Throwable) {
+        }
+
+        $bundled = dirname(__DIR__) . '/view/frontend/web/assets/@heroicons/' . $relativeIcon;
+
+        return is_file($bundled) ? $bundled : null;
     }
 }
