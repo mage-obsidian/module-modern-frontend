@@ -11,6 +11,9 @@ namespace MageObsidian\ModernFrontend\Service\Dev;
 
 use Magento\Framework\App\Cache\TypeListInterface;
 use Magento\Framework\App\Config\Storage\WriterInterface;
+use Magento\Framework\App\DeploymentConfig\Writer as DeploymentConfigWriter;
+use Magento\Framework\App\State;
+use Magento\Framework\Config\File\ConfigFilePool;
 use Magento\Framework\Exception\LocalizedException;
 use MageObsidian\ModernFrontend\Model\Config\ConfigProvider;
 
@@ -35,7 +38,9 @@ final class DevWorkflow
         private readonly TypeListInterface $cacheTypeList,
         private readonly DevServerProcess $devServerProcess,
         private readonly HttpProberInterface $prober,
-        private readonly ConfigProvider $configProvider
+        private readonly ConfigProvider $configProvider,
+        private readonly DeploymentConfigWriter $deploymentConfigWriter,
+        private readonly State $state
     ) {
     }
 
@@ -43,11 +48,39 @@ final class DevWorkflow
      * Persist the HMR flag and flush the caches that gate it so the change is
      * effective without a manual `cache:flush`.
      */
-    public function setHmr(bool $enabled): void
+    public function setHmr(bool $enabled): HmrOutcome
     {
-        $this->configWriter->save(ConfigProvider::HMR_ENABLED, $enabled ? '1' : '0');
+        $target = $this->targetFor();
+        if ($target === HmrTarget::DeploymentConfig) {
+            $this->deploymentConfigWriter->saveConfig([
+                ConfigFilePool::APP_ENV => ['system' => ['default' => ['mage_obsidian' => [
+                    'hmr' => ['enabled' => $enabled ? 1 : 0],
+                ]]]],
+            ]);
+        } else {
+            $this->configWriter->save(ConfigProvider::HMR_ENABLED, $enabled ? '1' : '0');
+        }
         $this->cacheTypeList->cleanType(self::CACHE_TYPE_CONFIG);
         $this->cacheTypeList->cleanType(self::CACHE_TYPE_FULL_PAGE);
+
+        return new HmrOutcome($target, $this->isEffective($enabled, $target));
+    }
+
+    private function isEffective(bool $enabled, HmrTarget $target): bool
+    {
+        if ($this->state->getMode() === State::MODE_PRODUCTION) {
+            return false;
+        }
+
+        return $target === HmrTarget::DeploymentConfig ? $this->configProvider->isHmrPinnedOn() : $enabled;
+    }
+
+    private function targetFor(): HmrTarget
+    {
+        $deploymentConfigOwnsTheFlag = $this->state->getMode() === State::MODE_DEFAULT
+            || $this->configProvider->isHmrPinned();
+
+        return $deploymentConfigOwnsTheFlag ? HmrTarget::DeploymentConfig : HmrTarget::Database;
     }
 
     /**

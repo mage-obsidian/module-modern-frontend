@@ -49,12 +49,38 @@ class DevDiagnosticsTest extends TestCase
         $this->assertTrue($this->diagnostics->evaluateHmr('production', false)->isOk());
     }
 
-    public function testHmrEnabledInDefaultModeIsOk(): void
+    public function testHmrEnabledInDefaultModeIsOkAndSaysItIsPinned(): void
     {
-        $result = $this->diagnostics->evaluateHmr('default', true);
+        $result = $this->diagnostics->evaluateHmr('default', true, true);
+
+        $this->assertTrue($result->isOk());
+        $this->assertSame('Enabled (pinned in app/etc/env.php).', $result->message);
+    }
+
+    public function testHmrEnabledInDeveloperModeIsOk(): void
+    {
+        $result = $this->diagnostics->evaluateHmr('developer', true, true);
 
         $this->assertTrue($result->isOk());
         $this->assertSame('Enabled.', $result->message);
+    }
+
+    public function testHmrFlagIgnoredInDefaultModeExplainsWhyAndHowToPinIt(): void
+    {
+        $result = $this->diagnostics->evaluateHmr('default', false, true);
+
+        $this->assertSame(CheckResult::STATUS_WARN, $result->status);
+        $this->assertStringContainsString('ignored', $result->message);
+        $this->assertStringContainsString('app/etc/env.php', $result->message);
+        $this->assertStringContainsString('mage-obsidian:frontend:hmr --enable', $result->hint);
+    }
+
+    public function testHmrDisabledInDefaultModeHintsThatEnablingWritesEnvPhp(): void
+    {
+        $result = $this->diagnostics->evaluateHmr('default', false, false);
+
+        $this->assertSame(CheckResult::STATUS_WARN, $result->status);
+        $this->assertStringContainsString('app/etc/env.php', $result->hint);
     }
 
     public function testHmrDisabledInDeveloperIsWarn(): void

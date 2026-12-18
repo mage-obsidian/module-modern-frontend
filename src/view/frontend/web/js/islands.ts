@@ -93,7 +93,7 @@ function inspect(element: HTMLElement, snapshot: unknown): void {
         console.warn(
             `[MageObsidian] Island "${islandName(element)}" resized on mount ` +
                 `(${before.height}px → ${height}px), shifting everything below it. Render its ` +
-                'initial state server-side and hydrate — see docs 0105 "Vue Islands".',
+                'initial state server-side and hydrate: https://mage-obsidian.jeanmarcos.dev/guides/vue/islands/',
             element,
         );
     }

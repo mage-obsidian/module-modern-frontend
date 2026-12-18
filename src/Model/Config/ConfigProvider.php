@@ -12,6 +12,7 @@ namespace MageObsidian\ModernFrontend\Model\Config;
 use MageObsidian\ModernFrontend\Api\Data\ConfigInterface;
 use MageObsidian\ModernFrontend\Service\Dev\ViteEnvFile;
 use Magento\Framework\App\Config\ScopeConfigInterface;
+use Magento\Framework\App\DeploymentConfig;
 use Magento\Framework\App\State;
 use Magento\Framework\View\Element\Block\ArgumentInterface;
 use Magento\Store\Model\ScopeInterface;
@@ -20,6 +21,7 @@ class ConfigProvider implements ArgumentInterface
 {
     public const string ROOT_PATH = 'mage_obsidian/';
     public const string HMR_ENABLED = self::ROOT_PATH . 'hmr/enabled';
+    public const string HMR_DEPLOYMENT_PATH = 'system/default/' . self::HMR_ENABLED;
     public const string DEV_SERVER_PATH = self::ROOT_PATH . 'dev_server/';
     public const string DEV_SERVER_HOST = self::DEV_SERVER_PATH . 'host';
     public const string DEV_SERVER_PORT = self::DEV_SERVER_PATH . 'port';
@@ -43,10 +45,12 @@ class ConfigProvider implements ArgumentInterface
     /**
      * @param ScopeConfigInterface $scopeConfig
      * @param State $state
+     * @param DeploymentConfig $deploymentConfig
      */
     public function __construct(
         private readonly ScopeConfigInterface $scopeConfig,
-        private readonly State $state
+        private readonly State $state,
+        private readonly DeploymentConfig $deploymentConfig
     ) {
     }
 
@@ -67,10 +71,31 @@ class ConfigProvider implements ArgumentInterface
      */
     public function isHmrEnabled(): bool
     {
-        if ($this->state->getMode() === State::MODE_PRODUCTION) {
+        $mode = $this->state->getMode();
+        if ($mode === State::MODE_PRODUCTION || !$this->isHmrRequested()) {
             return false;
         }
+
+        if ($this->isHmrPinned()) {
+            return $this->isHmrPinnedOn();
+        }
+
+        return $mode === State::MODE_DEVELOPER;
+    }
+
+    public function isHmrRequested(): bool
+    {
         return (bool)$this->scopeConfig->getValue(self::HMR_ENABLED, ScopeInterface::SCOPE_STORE);
+    }
+
+    public function isHmrPinned(): bool
+    {
+        return $this->deploymentConfig->get(self::HMR_DEPLOYMENT_PATH) !== null;
+    }
+
+    public function isHmrPinnedOn(): bool
+    {
+        return (bool)$this->deploymentConfig->get(self::HMR_DEPLOYMENT_PATH);
     }
 
     /**

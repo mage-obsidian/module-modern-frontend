@@ -10,7 +10,7 @@
         "typecheck": "tsc --noEmit"
     },
     "devDependencies": {
-        "happy-dom": "^20.13.1",
+        "happy-dom": "^21.0.4",
         "pinia": "^3.0.4",
         "typescript": "^5.9.3",
         "vitest": "^4.1.11",

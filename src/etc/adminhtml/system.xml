@@ -234,7 +234,7 @@
                 <field id="enabled" translate="label comment" type="select" sortOrder="10"
                        showInDefault="1" showInWebsite="1" showInStore="1">
                     <label>Enable HMR</label>
-                    <comment>Serve assets from the Vite dev server. Always forced off in production mode.</comment>
+                    <comment>Serve assets from the Vite dev server. Always forced off in production mode. Outside developer mode this value is ignored unless the flag is pinned in app/etc/env.php: run bin/magento mage-obsidian:frontend:hmr --enable.</comment>
                     <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
                     <config_path>mage_obsidian/hmr/enabled</config_path>
                 </field>

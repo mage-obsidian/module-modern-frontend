@@ -15,9 +15,7 @@ declare(strict_types=1);
  * Magento root) it is used and takes precedence; otherwise a PSR-4 fallback
  * loads this module's sources directly from `src/`. Loading a class never
  * triggers loading of its type-hinted dependencies, so the pure static methods
- * remain callable even when the Magento framework is absent (CI). Tests that
- * mock Magento framework types are excluded from the standalone suite (see
- * phpunit.ci.xml).
+ * remain callable even when the Magento framework is absent.
  */
 
 $autoloadCandidates = [

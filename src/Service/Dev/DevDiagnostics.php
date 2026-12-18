@@ -498,20 +498,33 @@ class DevDiagnostics
         );
     }
 
-    public function evaluateHmr(string $mode, bool $hmrEnabled): CheckResult
+    public function evaluateHmr(string $mode, bool $hmrEnabled, bool $flagRequested = false): CheckResult
     {
         if ($mode === 'production') {
             return CheckResult::ok('HMR', 'Disabled in production (forced).');
         }
-        if (!$hmrEnabled) {
+        if ($hmrEnabled) {
+            return CheckResult::ok(
+                'HMR',
+                $mode === 'developer' ? 'Enabled.' : 'Enabled (pinned in app/etc/env.php).'
+            );
+        }
+        if ($flagRequested && $mode === 'default') {
             return CheckResult::warn(
                 'HMR',
-                'HMR is disabled; the storefront serves the built static output.',
-                'Enable it: bin/magento mage-obsidian:frontend:hmr --enable'
+                'The HMR flag is set in the admin/database but ignored: outside developer mode it only counts '
+                . 'when pinned in app/etc/env.php or config.php.',
+                'Pin it in app/etc/env.php: bin/magento mage-obsidian:frontend:hmr --enable'
             );
         }
 
-        return CheckResult::ok('HMR', 'Enabled.');
+        return CheckResult::warn(
+            'HMR',
+            'HMR is disabled; the storefront serves the built static output.',
+            $mode === 'developer'
+                ? 'Enable it: bin/magento mage-obsidian:frontend:hmr --enable'
+                : 'Enable it (writes app/etc/env.php outside developer mode): bin/magento mage-obsidian:frontend:hmr --enable'
+        );
     }
 
     public function evaluateDevServer(bool $hmrEnabled, ProbeResult $probe): CheckResult

@@ -1,2 +1,5 @@
 allowBuilds:
-  esbuild: true
+  esbuild: false
+
+overrides:
+  vite: ^8.4.2
